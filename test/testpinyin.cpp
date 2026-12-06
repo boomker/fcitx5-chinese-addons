@@ -1378,8 +1378,8 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         FCITX_ASSERT(std::ranges::find(fewCharacters, "给") != fewCharacters.end());
         ic->reset();
 
-        // Corrections cannot lead when an exact character or a dictionary
-        // word is available. Engine-assembled sentences do not get promoted.
+        // Valid syllables keep their exact character/dictionary ranking.
+        // Invalid pairs expose recovery at its native score-ranked position.
         for (const auto &[input, expected] :
              std::vector<std::pair<std::string_view, std::string_view>>{
                  {"se", "色"},
@@ -1390,8 +1390,6 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
                  {"ra", "他"}}) {
             type(input);
             const auto actual = allCandidateTexts(ic);
-            // Invalid-pair recovery no longer takes the leading slot; the
-            // ordinary leading candidate remains ahead of the correction.
             if (input == "os" || input == "ra") {
                 FCITX_ASSERT(findCandidateOrDie(ic, expected) >= 0);
                 verifyPage(false);

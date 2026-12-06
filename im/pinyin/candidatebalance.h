@@ -58,6 +58,12 @@ struct CandidatePlacement {
     bool operator==(const CandidatePlacement &other) const = default;
 };
 
+// Promote a root through movable slots only; keep explicit pins and each
+// root's symbol-folding metadata at their original identities.
+bool promoteCandidatePreservingPins(
+    std::span<CandidatePlacement> placements,
+    std::span<const CandidateInfo> candidates, size_t preferredIndex);
+
 // Both functions below take the candidates in engine order and place every
 // one of them exactly once. They share two rules:
 //
@@ -120,9 +126,9 @@ struct FirstPageCandidateOrder {
 };
 
 // Page mapping only: keep every fixed slot and the ordinary relative order.
-// Reserve the second slot for recovery and one available front slot for the
-// best abbreviation; other abbreviations wait behind the front page. Fixed
-// user slots win when the capacity cannot satisfy all requested hints.
+// Reserve the second slot for recovery only with at least four visible items,
+// and one available front slot for the best abbreviation; other abbreviations
+// wait behind the front page. Fixed user slots win over requested hints.
 FirstPageCandidateOrder
 abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
                            size_t capacity);

@@ -81,12 +81,17 @@ public:
     virtual bool isPinyinCandidate() const { return false; }
     virtual bool isCustomPhrase() const { return false; }
     virtual bool isShuangpinCorrection() const { return false; }
+    bool isPreferredFallback() const { return preferredFallback_; }
+    void setPreferredFallback(bool preferred) { preferredFallback_ = preferred; }
 
     void setSortOrder(CandidateOrder order) { order_ = order; }
 
 protected:
     const size_t selectLength_;
     CandidateOrder order_;
+
+private:
+    bool preferredFallback_ = false;
 };
 
 class StrokeCandidateWord : public PinyinAbstractCandidateWord {

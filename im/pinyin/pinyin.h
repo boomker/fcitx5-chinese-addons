@@ -543,6 +543,8 @@ public:
                                          std::string_view fullPinyin = {});
     bool candidatePinyinAnnotationOnTop(const CandidateWord *candidate) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidatePinyinAnnotationOnTop);
+    bool candidateIsPreferredFallback(const CandidateWord *candidate) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateIsPreferredFallback);
 
     void initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);

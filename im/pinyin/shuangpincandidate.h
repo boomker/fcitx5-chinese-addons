@@ -22,7 +22,16 @@ struct ShuangpinCorrection {
     std::string encodedPinyin;
     std::string code;
     size_t inputLength = 2;
+    // Decoder-comparable score, including the correction and end-of-sentence costs.
+    float score = 0;
 };
+
+// A verified full-input recovery may outrank a head that is too short for
+// the complete two-key syllables in the unselected input. Longer heads can
+// be valid initial abbreviations and keep their existing order.
+bool preferShuangpinCorrectionForLength(
+    std::string_view input, const ShuangpinCorrection &correction,
+    std::string_view firstCandidate);
 
 enum class ShuangpinCorrectionPlacement {
     Default,
@@ -54,7 +63,7 @@ void learnShuangpinSelection(libime::HistoryBigram &history,
 // Stable ties preserve the supplied engine order, including the initial
 // fallback slot. An optional correction index refers to words, not display
 // slots: its first two selections add no promotion, later selections advance
-// gradually while retaining an ordinary candidate ahead of the correction.
+// gradually, including promotion to the first position.
 std::vector<size_t>
 rankShuangpinCandidates(std::span<const std::string_view> words,
                         const libime::HistoryBigram &history,

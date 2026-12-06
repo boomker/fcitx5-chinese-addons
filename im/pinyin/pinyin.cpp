@@ -1301,6 +1301,14 @@ void PinyinEngine::forgetShuangpinSelection(InputContext *inputContext,
     }
 }
 
+bool PinyinEngine::candidateIsPreferredFallback(
+    const CandidateWord *candidate) const {
+    const auto *pinyin =
+        dynamic_cast<const PinyinAbstractCandidateWord *>(candidate);
+    return pinyin && pinyin->isPreferredFallback() &&
+           !pinyin->isDeferredFallback();
+}
+
 bool PinyinEngine::candidatePinyinAnnotationOnTop(
     const CandidateWord *candidate) const {
     if (*config_.pinyinAnnotationPlacement != PinyinAnnotationPlacement::Top ||
@@ -1826,6 +1834,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                          ? std::optional<ShuangpinCorrection>{}
                          : std::make_optional(corrections.front());
 
+        std::optional<float> decodedCorrectionScore;
         for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
             const auto &candidate = pinyinCandidates[idx];
             auto candidateString = candidate.toString();
@@ -1842,6 +1851,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                                               encodedPinyin);
                 });
             if (inCorrectionGroup) {
+                if (correction && correction->word == candidateString &&
+                    correction->inputLength == candidateLength &&
+                    std::ranges::equal(correction->encodedPinyin,
+                                       encodedPinyin) &&
+                    (!decodedCorrectionScore ||
+                     candidate.score() > *decodedCorrectionScore)) {
+                    decodedCorrectionScore = candidate.score();
+                }
                 continue;
             }
             // Keep all decoder-matched readings alongside the ranked recovery
@@ -1885,6 +1902,11 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             } else {
                 candidates.push_back(std::move(pinyinCandidate));
             }
+        }
+        if (decodedCorrectionScore) {
+            // Reuse the represented decoder path, including its dictionary,
+            // fuzzy and EOS costs, before removing its duplicate display item.
+            correction->score = *decodedCorrectionScore;
         }
         // Put the custom candidate in the first half.
         size_t middle = 0;
@@ -2053,29 +2075,37 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             correction &&
             (correctionPlacement == ShuangpinCorrectionPlacement::Deferred ||
              afterLegalCorrection);
+        const auto correctionIndex = candidates.size();
+        if (correction && !deferredCorrection) {
+            // Keep the native list in score order. Only the measured UI row
+            // may reserve slot two when at least four candidates fit.
+            const auto position = std::ranges::find_if(
+                placements, [&](const auto &placement) {
+                    const auto *candidate = dynamic_cast<PinyinCandidateWord *>(
+                        candidates[placement.index].get());
+                    return candidate && !candidate->isCustomPhrase() &&
+                           pinyinCandidates[candidate->candidateIndex()]
+                                   .score() <
+                               correction->score;
+                });
+            candidates.push_back(
+                std::make_unique<ShuangpinCorrectionCandidate>(
+                    this, inputContext, *correction, context.userInput(),
+                    !learnedCorrection));
+            extras.emplace_back();
+            infos.push_back({utf8::length(correction->word) == 1
+                                 ? CandidateKind::LooseSingle
+                                 : CandidateKind::LoosePhrase,
+                             0, false});
+            placements.insert(position, {correctionIndex, false, false});
+        }
         if (correction && hasShuangpinSelections(shuangpinHistory_, scope)) {
             // Rank roots before adding their Lua/symbol children. User-pinned
             // slots retain their positions; ties retain the balanced base
             // order. A manual correction placement retains legal preferences.
-            const auto correctionIndex = candidates.size();
-            if (learnedCorrection) {
-                candidates.push_back(
-                    std::make_unique<ShuangpinCorrectionCandidate>(
-                        this, inputContext, *correction, context.userInput(),
-                        false));
-                extras.emplace_back();
-                infos.push_back({utf8::length(correction->word) == 1
-                                     ? CandidateKind::LooseSingle
-                                     : CandidateKind::LoosePhrase,
-                                 0, false});
-            }
             std::vector<size_t> base;
             for (const auto &placement : placements)
                 base.push_back(placement.index);
-            if (learnedCorrection) {
-                base.insert(base.begin() + std::min<size_t>(1, base.size()),
-                            correctionIndex);
-            }
             std::vector<size_t> movableSlots;
             std::vector<size_t> movableIndices;
             std::vector<std::string> words;
@@ -2106,6 +2136,24 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             for (auto &placement : placements)
                 placement.index = base[placement.index];
         }
+        if (correction && !deferredCorrection) {
+            const auto head = std::ranges::find_if(
+                placements, [&](const auto &entry) {
+                    return entry.index != correctionIndex;
+                });
+            if (head != placements.end()) {
+                const auto &first = *candidates[head->index];
+                if (first.isPinyinCandidate() && !first.isCustomPhrase() &&
+                    preferShuangpinCorrectionForLength(
+                        pyBeforeCursor, *correction, first.text().toString()) &&
+                    promoteCandidatePreservingPins(placements, infos,
+                                                    correctionIndex)) {
+                    candidates[correctionIndex]->setPreferredFallback(true);
+                    // Apply after learning, and keep the complete correction
+                    // ahead of a mismatched abbreviation or partial result.
+                }
+            }
+        }
         for (const auto &[index, foldSymbols, deferSymbols] : placements) {
             appendCandidate(std::move(candidates[index]),
                             std::move(extras[index]), foldSymbols,
@@ -2116,16 +2164,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         for (auto &symbol : deferredSymbols) {
             candidateList->insert(symbolIndex++, std::move(symbol));
         }
-        if (correction && !learnedCorrection) {
+        if (deferredCorrection) {
             candidateList->insert(
                 afterLegalCorrection
                     ? candidateList->totalSize()
-                    : std::min<size_t>(deferredCorrection ? frontSize : 1,
-                                       candidateList->totalSize()),
+                    : std::min<size_t>(frontSize, candidateList->totalSize()),
                 std::make_unique<ShuangpinCorrectionCandidate>(
                     this, inputContext, std::move(*correction),
-                    context.userInput(), !deferredCorrection,
-                    deferredCorrection));
+                    context.userInput(), false, true));
         }
         // Only the best recovery hypothesis competes for the homepage. Other
         // unique hypotheses remain selectable after all ordinary candidates;
@@ -2151,7 +2197,9 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         for (int index = 0; index < candidateList->totalSize(); ++index)
             hasBestAbbreviation |= candidateList->candidateFromAll(index).isBestAbbreviation();
         if ((*config_.symbolsEnabled && *config_.foldSymbolCandidates) ||
-            hasBestAbbreviation) {
+            hasBestAbbreviation || correction) {
+            // A deep score-ranked recovery also needs the measured viewport
+            // when symbol folding and protected abbreviations are absent.
             std::shared_ptr<CommonCandidateList> original(std::move(candidateList));
             inputPanel.setCandidateList(std::make_unique<PinyinCandidatePresentation>(
                 std::move(original), selectionKeys_, *config_.pageSize,

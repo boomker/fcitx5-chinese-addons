@@ -161,7 +161,8 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             const auto *pinyin = dynamic_cast<const PinyinAbstractCandidateWord *>(word);
             const auto *spell = dynamic_cast<const SpellCandidateWord *>(word);
             const auto *completion = dynamic_cast<const PinyinCandidateWord *>(word);
-            rootInfos.push_back({pinyin && pinyin->isCustomPhrase(),
+            rootInfos.push_back({pinyin && (pinyin->isCustomPhrase() ||
+                                           pinyin->isPreferredFallback()),
                                  word->isAbbreviation(), word->isBestAbbreviation(),
                                  word->isFallback(), word->isDeferredFallback(),
                                  spell && spell->isRareEnglish(),
@@ -284,7 +285,8 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             const bool deferredSource = source &&
                 ((source->isAbbreviation() && !source->isBestAbbreviation()) ||
                  source->isDeferredFallback());
-            infos.push_back({pinyin && pinyin->isCustomPhrase(),
+            infos.push_back({pinyin && (pinyin->isCustomPhrase() ||
+                                       pinyin->isPreferredFallback()),
                              word->isAbbreviation(), word->isBestAbbreviation(),
                              word->isFallback(),
                              word->isDeferredFallback() || deferredSource ||

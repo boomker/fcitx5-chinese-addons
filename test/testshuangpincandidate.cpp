@@ -3,6 +3,7 @@
  */
 #include "../im/pinyin/shuangpincandidate.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fcitx-utils/log.h>
 #include <filesystem>
@@ -46,7 +47,7 @@ public:
         close(fd);
         path_ = name.data();
         std::ofstream out(path_);
-        out << "\\data\\\nngram 1=13\nngram 2=10\n\n\\1-grams:\n"
+        out << "\\data\\\nngram 1=13\nngram 2=11\n\n\\1-grams:\n"
             << "-5\t<unk>\t0\n-1\t<s>\t0\n-1\t</s>\t0\n"
             << "-1\t开\t0\n-1\t点\t0\n-2\t电\t0\n-1.5\t店\t0\n"
             << "-3\t典\t0\n-2.5\t分\t0\n-1\t来\t0\n-1\t。\t0\n-8\t殿\t0\n"
@@ -55,7 +56,7 @@ public:
             << "-3\t开 点\n-0.05\t开 电\n-1.5\t开 店\n"
             << "-0.01\t开 典\n-0.001\t开 殿\n"
             << "-0.4\t来 点\n-0.05\t来 电\n-1.5\t来 店\n"
-            << "-0.01\t来 典\n-8\t来 殿\n\n\\end\\\n";
+            << "-0.01\t来 典\n-8\t来 殿\n-0.2\t点 </s>\n\n\\end\\\n";
         out.close();
         FCITX_ASSERT(out);
     }
@@ -170,6 +171,9 @@ void testFullInputRecoveryKeepsConsumptionAndPinyin() {
     FCITX_ASSERT(corrections.size() <= 3);
     FCITX_ASSERT(corrections.front().word == "非遗");
     FCITX_ASSERT(corrections.front().inputLength == 4);
+    FCITX_ASSERT(std::isfinite(corrections.front().score));
+    FCITX_ASSERT(corrections.front().score ==
+                 context.shuangpinRecoveryCandidates(3).front().score);
     FCITX_ASSERT(context.userInput() == input);
     FCITX_ASSERT(context.nextSyllableOffset() == offset);
     FCITX_ASSERT(context.cursor() == input.size());
@@ -372,7 +376,7 @@ void testCorrectionPromotionIsGradual() {
     for (int i = 0; i < 512; ++i)
         learnShuangpinSelection(history, scope, "纠错");
     FCITX_ASSERT((rankShuangpinCandidates(words, history, scope, 4) ==
-                  std::vector<size_t>{0, 4, 1, 2, 3, 5, 6}));
+                  std::vector<size_t>{4, 0, 1, 2, 3, 5, 6}));
 }
 
 void testCorrectionCanFollowLearnedOrdinaryCandidates() {
@@ -402,10 +406,110 @@ void testCorrectionRankingBoundaries() {
                   std::vector<size_t>{0}));
     const std::vector<std::string_view> lastCorrection{"合法", "纠错"};
     FCITX_ASSERT((rankShuangpinCandidates(lastCorrection, history, scope, 1) ==
-                  std::vector<size_t>{0, 1}));
+                  std::vector<size_t>{1, 0}));
     const std::vector<std::string_view> firstCorrection{"纠错", "合法"};
     FCITX_ASSERT((rankShuangpinCandidates(firstCorrection, history, scope, 0) ==
-                  std::vector<size_t>{1, 0}));
+                  std::vector<size_t>{0, 1}));
+    HistoryBigram unlearned;
+    FCITX_ASSERT((rankShuangpinCandidates(firstCorrection, unlearned, scope, 0) ==
+                  std::vector<size_t>{0, 1}));
+}
+
+void testCorrectionScoreIncludesDictionaryCorrectionAndEOSCosts() {
+    auto ime = makeIME();
+    ime->dict()->addWord(PinyinDictionary::SystemDict, "dian", "点", -0.75F);
+    ime->dict()->addWord(PinyinDictionary::UserDict, "dian", "点", -0.25F);
+    PinyinContext context(ime.get());
+    context.setUseShuangpin(true);
+    context.type("fm");
+    const auto corrections = shuangpinCorrections(context);
+    FCITX_ASSERT(!corrections.empty());
+    for (const auto &correction : corrections) {
+        float cost = -1000;
+        ime->dict()->matchWords(
+            correction.encodedPinyin.data(), correction.encodedPinyin.size(),
+            [&](std::string_view, std::string_view word, float value) {
+                if (word == correction.word) cost = std::max(cost, value);
+                return true;
+            });
+        // TestModel contributes -3 for the word and -3 for EOS.
+        const auto expected = -6.0F + cost + 10.0F * std::log10(0.5F);
+        FCITX_ASSERT(std::abs(correction.score - expected) < 0.0001F);
+    }
+}
+
+void testCorrectionScoreUsesCandidateStateForEOS() {
+    ContextModelFile file;
+    auto ime = makeContextIME(file);
+    ime->dict()->addWord(PinyinDictionary::SystemDict, "dian", "点", -0.75F);
+    PinyinContext context(ime.get());
+    context.setUseShuangpin(true);
+    context.type("fm");
+
+    const auto *model = ime->model();
+    const WordNode word("点", model->index("点"));
+    const WordNode eos("", model->endSentence());
+    State nullEOS{};
+    const auto nullEOSScore = model->score(model->nullState(), eos, nullEOS);
+    FCITX_ASSERT(std::abs(nullEOSScore + 1.0F) < 0.0001F);
+
+    for (const auto &words :
+         std::vector<std::vector<std::string>>{{}, {"开"}}) {
+        context.setContextWords(words);
+        const auto corrections = shuangpinCorrections(context);
+        const auto it =
+            std::ranges::find_if(corrections, [](const auto &candidate) {
+                return candidate.word == "点";
+            });
+        FCITX_ASSERT(it != corrections.end());
+
+        State afterWord{}, afterEOS{};
+        const auto wordScore = model->score(context.state(), word, afterWord);
+        const auto eosScore = model->score(afterWord, eos, afterEOS);
+        FCITX_ASSERT(std::abs(eosScore + 0.2F) < 0.0001F);
+        FCITX_ASSERT(std::abs(eosScore - nullEOSScore) > 0.5F);
+        const auto expected =
+            wordScore + eosScore - 0.75F + 10.0F * std::log10(0.5F);
+        FCITX_ASSERT(std::abs(it->score - expected) < 0.0001F);
+    }
+}
+
+void testCorrectionPrefersMatchingSyllableLength() {
+    const auto pinyin = PinyinEncoder::encodeFullPinyin("fei'yi");
+    ShuangpinCorrection correction{
+        "非遗", std::string(pinyin.begin(), pinyin.end()), "fqyi", 4};
+    FCITX_ASSERT(preferShuangpinCorrectionForLength("fqyi", correction, "非"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqyi", correction, "风轻云淡"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqyi", correction, "非议"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqyi", correction, "𠮷野"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqyi", correction, ""));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqy", correction, "非"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("Fqyi", correction, "非"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("nifqyi", correction, "你非"));
+    correction.inputLength = 5;
+    FCITX_ASSERT(preferShuangpinCorrectionForLength("fq'yi", correction, "非"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("f'qyi", correction, "非"));
+    correction.inputLength = 4;
+    correction.word = "非";
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqyi", correction, "三个字"));
+    correction.word = "非遗";
+    correction.encodedPinyin.pop_back();
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("fqyi", correction, "非"));
+
+    // Six raw shuangpin keys require at least three characters. A longer
+    // initial abbreviation remains legitimate and must not trigger promotion.
+    const auto threePinyin = PinyinEncoder::encodeFullPinyin("ni'fei'yi");
+    const ShuangpinCorrection threeSyllables{
+        "你非遗", std::string(threePinyin.begin(), threePinyin.end()), "nifqyi", 6};
+    FCITX_ASSERT(preferShuangpinCorrectionForLength("nifqyi", threeSyllables, "非遗"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("nifqyi", threeSyllables, "你非遗"));
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("nifqyi", threeSyllables, "风轻云淡"));
+
+    // Two keys can also be two initials: wm -> 我们 is not a short head.
+    const auto onePinyin = PinyinEncoder::encodeFullPinyin("qian");
+    const ShuangpinCorrection oneSyllable{
+        "前", std::string(onePinyin.begin(), onePinyin.end()), "wm", 2};
+    FCITX_ASSERT(!preferShuangpinCorrectionForLength("wm", oneSyllable, "我们"));
 }
 
 void testCorrectionRankingPersistsAndStaysScoped() {
@@ -738,6 +842,9 @@ int main() {
     testCorrectionPromotionIsGradual();
     testCorrectionCanFollowLearnedOrdinaryCandidates();
     testCorrectionRankingBoundaries();
+    testCorrectionScoreIncludesDictionaryCorrectionAndEOSCosts();
+    testCorrectionScoreUsesCandidateStateForEOS();
+    testCorrectionPrefersMatchingSyllableLength();
     testCorrectionRankingPersistsAndStaysScoped();
     testCorrectionUsesScopedChoicesInsteadOfGlobalHistory();
     testTwoStageManualReset();

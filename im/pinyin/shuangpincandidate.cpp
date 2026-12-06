@@ -31,6 +31,9 @@ constexpr float MinimumAlternativeContextLift = 0.15F;
 constexpr int32_t CorrectionLearningGraceCount = 2;
 constexpr float HistoryLogBoostPerDoubling = 0.25F;
 constexpr float MaximumHistoryLogBoost = 1.0F;
+// Keep the fallback score on the decoder scale: constants.h assigns ten fuzzy
+// units to Correction, each worth log10(0.5) in pinyindictionary.cpp.
+const float CorrectionPathCost = 10.0F * std::log10(0.5F);
 
 struct ScoredCorrection {
     ShuangpinCorrection correction;
@@ -96,6 +99,30 @@ bool betterCorrection(const ScoredCorrection &a, const ScoredCorrection &b) {
                                                   b.correction.code);
 }
 } // namespace
+
+bool preferShuangpinCorrectionForLength(
+    std::string_view input, const ShuangpinCorrection &correction,
+    std::string_view firstCandidate) {
+    if (input.empty() || firstCandidate.empty() ||
+        correction.inputLength != input.size()) {
+        return false;
+    }
+    size_t runLength = 0;
+    size_t syllables = 0;
+    for (const char key : input) {
+        if (key == '\'') {
+            if (runLength % 2) return false;
+            runLength = 0;
+        } else {
+            if (!charutils::islower(key) && key != ';') return false;
+            if (++runLength % 2 == 0) ++syllables;
+        }
+    }
+    return runLength % 2 == 0 && syllables > 0 &&
+           correction.encodedPinyin.size() == syllables * 2 &&
+           utf8::length(correction.word) == syllables &&
+           utf8::length(firstCandidate) < syllables;
+}
 
 std::string shuangpinSelectionScope(const libime::ShuangpinProfile &profile,
                                     std::string_view keys) {
@@ -187,12 +214,11 @@ rankShuangpinCandidates(std::span<const std::string_view> words,
     if (correctionIndex && *correctionIndex < words.size() &&
         words.size() > 1) {
         // Keep ordinary preferences, but let a correction advance only
-        // gradually from its fallback slot, leaving the first ordinary
-        // candidate in front.
+        // gradually from its score-ranked slot. It may eventually lead.
         const auto promotion = static_cast<size_t>(
             correctionLearningStrength(counts[*correctionIndex]));
-        const auto earliest = std::max<size_t>(
-            1, *correctionIndex - std::min(*correctionIndex, promotion));
+        const auto earliest =
+            *correctionIndex - std::min(*correctionIndex, promotion);
         const auto correction = std::ranges::find(order, *correctionIndex);
         const auto firstAllowed = order.begin() + earliest;
         if (correction < firstAllowed) {
@@ -217,7 +243,8 @@ shuangpinCorrections(const libime::PinyinContext &context,
         for (auto &candidate : context.shuangpinRecoveryCandidates(3)) {
             result.push_back({std::move(candidate.word),
                               std::move(candidate.encodedPinyin),
-                              std::string(keys), candidate.inputLength});
+                              std::string(keys), candidate.inputLength,
+                              candidate.score});
         }
         return result;
     }
@@ -292,7 +319,7 @@ shuangpinCorrections(const libime::PinyinContext &context,
                                       static_cast<char>(syllable.final())};
             ime->dict()->matchWords(
                 encoded.data(), encoded.size(),
-                [&](std::string_view pinyin, std::string_view word, float) {
+                [&](std::string_view pinyin, std::string_view word, float cost) {
                     if (utf8::length(word) != 1) {
                         return true;
                     }
@@ -326,6 +353,18 @@ shuangpinCorrections(const libime::PinyinContext &context,
                         usableContext ? contextual : unigram,
                         combined,
                         count};
+                    // Selection of the primary recovery remains scoped and
+                    // static; only its position uses the current decoder model.
+                    // The state retains the word node until EOS is scored.
+                    const libime::WordNode wordNode(word, model->index(word));
+                    const libime::WordNode eosNode("", model->endSentence());
+                    libime::State afterWord{}, afterEOS{};
+                    const auto wordScore =
+                        model->score(context.state(), wordNode, afterWord);
+                    const auto eosScore =
+                        model->score(afterWord, eosNode, afterEOS);
+                    candidate.correction.score =
+                        wordScore + eosScore + cost + CorrectionPathCost;
                     auto identity = candidate.correction.word;
                     identity.push_back('\0');
                     identity += candidate.correction.encodedPinyin;
@@ -333,8 +372,16 @@ shuangpinCorrections(const libime::PinyinContext &context,
                         wordIndices.emplace(std::move(identity), pool.size());
                     if (inserted) {
                         pool.push_back(std::move(candidate));
-                    } else if (betterCorrection(candidate, pool[it->second])) {
-                        pool[it->second] = std::move(candidate);
+                    } else {
+                        auto &previous = pool[it->second];
+                        // Duplicate dictionary entries share a selectable
+                        // identity, but may contribute different scores.
+                        const auto bestScore = std::max(
+                            previous.correction.score, candidate.correction.score);
+                        if (betterCorrection(candidate, previous)) {
+                            previous = std::move(candidate);
+                        }
+                        previous.correction.score = bestScore;
                     }
                     return true;
                 });

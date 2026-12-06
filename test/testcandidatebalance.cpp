@@ -283,10 +283,10 @@ void testAbbreviationPageOrder() {
     order = abbreviationFirstPageOrder(candidates, 5).indices;
     FCITX_ASSERT((order == std::vector<size_t>{0, 3, 2, 4, 10, 6, 8, 7, 11, 1, 5, 9}));
     order = abbreviationFirstPageOrder(candidates, 2).indices;
-    FCITX_ASSERT(order[0] == 10 && order[1] == 3);
+    FCITX_ASSERT(order[0] == 0 && order[1] == 10);
     FCITX_ASSERT(order[2] == 2 && order[7] == 7);
     order = abbreviationFirstPageOrder(candidates, 1).indices;
-    FCITX_ASSERT(order[0] == 3); // A one-slot page prioritizes recovery.
+    FCITX_ASSERT(order[0] == 10); // A deep recovery has no narrow-page priority.
     candidates[0].fixed = true;
     order = abbreviationFirstPageOrder(candidates, 1).indices;
     FCITX_ASSERT(order[0] == 0); // Custom phrase wins over abbreviation.
@@ -331,6 +331,27 @@ void testAbbreviationPageOrder() {
     candidates[10].bestAbbreviation = false;
     order = abbreviationFirstPageOrder(candidates, 5).indices;
     for (size_t i = 0; i < order.size(); ++i) FCITX_ASSERT(order[i] == i);
+    // Recovery is reserved only for an actual page of at least four choices.
+    std::vector<FirstPageCandidateInfo> threshold(6);
+    threshold[4].fallback = true;
+    threshold[5].abbreviation = threshold[5].bestAbbreviation = true;
+    const auto three = abbreviationFirstPageOrder(threshold, 3);
+    FCITX_ASSERT((std::vector<size_t>(three.indices.begin(), three.indices.begin() + 3) ==
+                  std::vector<size_t>{0, 1, 5}));
+    const auto four = abbreviationFirstPageOrder(threshold, 4);
+    FCITX_ASSERT((std::vector<size_t>(four.indices.begin(), four.indices.begin() + 4) ==
+                  std::vector<size_t>{0, 4, 1, 5}));
+    threshold[0].fallback = true;
+    threshold[4].fallback = false;
+    FCITX_ASSERT(abbreviationFirstPageOrder(threshold, 1).indices.front() == 0);
+    FCITX_ASSERT(abbreviationFirstPageOrder(threshold, 3).indices.front() == 0);
+    std::vector<FirstPageCandidateInfo> fewerVisible(4);
+    fewerVisible[0].abbreviation = fewerVisible[1].abbreviation = true;
+    fewerVisible[2].fallback = true;
+    fewerVisible[3].abbreviation = fewerVisible[3].bestAbbreviation = true;
+    const auto shortRecovery = abbreviationFirstPageOrder(fewerVisible, 4);
+    FCITX_ASSERT(shortRecovery.firstPageSize == 2);
+    FCITX_ASSERT(shortRecovery.indices.front() == 2);
     // Rare English cannot fill the holes left by deferred abbreviations.
     // Common English remains an ordinary candidate in its original order.
     std::vector<FirstPageCandidateInfo> english(5);
@@ -471,6 +492,54 @@ void testFrequentEnglishDictionary() {
 
 } // namespace
 
+void testLengthMatchedRecoveryKeepsTheFirstSlot() {
+    std::vector<FirstPageCandidateInfo> candidates(8);
+    candidates[0].fixed = candidates[0].fallback = true;
+    candidates[3].abbreviation = candidates[3].bestAbbreviation = true;
+    candidates[7].deferredFallback = true;
+    for (const size_t capacity : {1, 2, 3, 4, 6}) {
+        const auto plan = abbreviationFirstPageOrder(candidates, capacity);
+        FCITX_ASSERT(plan.indices.front() == 0);
+        if (capacity > 1) {
+            FCITX_ASSERT(std::find(plan.indices.begin(),
+                                   plan.indices.begin() + plan.firstPageSize, 3) !=
+                         plan.indices.begin() + plan.firstPageSize);
+        }
+        auto complete = plan.indices;
+        std::sort(complete.begin(), complete.end());
+        for (size_t index = 0; index < candidates.size(); ++index) {
+            FCITX_ASSERT(complete[index] == index);
+        }
+    }
+    // Learning removes the second-slot hint, but not the length-match priority.
+    candidates[0].fallback = false;
+    FCITX_ASSERT(abbreviationFirstPageOrder(candidates, 1).indices.front() == 0);
+}
+
+void testPreferredCorrectionPreservesIntermediatePinnedSlots() {
+    std::vector<CandidateInfo> infos(6);
+    infos[1].kind = CandidateKind::PinnedPhrase;
+    infos[4].kind = CandidateKind::PinnedSingle;
+    std::vector<CandidatePlacement> order{
+        {0, false, true}, {1, true, false}, {2, false, false},
+        {3, true, false}, {4, false, true}, {5, false, false}};
+    FCITX_ASSERT(promoteCandidatePreservingPins(order, infos, 5));
+    const std::vector<CandidatePlacement> expected{
+        {5, false, false}, {1, true, false}, {0, false, true},
+        {2, false, false}, {4, false, true}, {3, true, false}};
+    FCITX_ASSERT(order == expected);
+    FCITX_ASSERT(promoteCandidatePreservingPins(order, infos, 5));
+    FCITX_ASSERT(order == expected);
+    FCITX_ASSERT(!promoteCandidatePreservingPins(order, infos, 1));
+    FCITX_ASSERT(!promoteCandidatePreservingPins(order, infos, 100));
+    FCITX_ASSERT(order == expected);
+    infos[5].kind = CandidateKind::PinnedPhrase;
+    FCITX_ASSERT(!promoteCandidatePreservingPins(order, infos, 3));
+    FCITX_ASSERT(order == expected);
+    std::vector<CandidatePlacement> empty;
+    FCITX_ASSERT(!promoteCandidatePreservingPins(empty, infos, 0));
+}
+
 int main() {
     testTwoKeyOrder();
     testCorrectionLead();
@@ -479,6 +548,8 @@ int main() {
     testGeneralOrder();
     testEveryCandidateIsPlacedOnce();
     testAbbreviationPageOrder();
+    testLengthMatchedRecoveryKeepsTheFirstSlot();
+    testPreferredCorrectionPreservesIntermediatePinnedSlots();
     testAbbreviationOrderIsCompleteAndStable();
     testCommonShortEnglishWord();
     testFrequentEnglishDictionary();

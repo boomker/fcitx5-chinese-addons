@@ -315,6 +315,26 @@ arrangeCandidates(std::span<const CandidateInfo> candidates, size_t frontSize) {
     return result;
 }
 
+bool promoteCandidatePreservingPins(
+    std::span<CandidatePlacement> placements,
+    std::span<const CandidateInfo> candidates, size_t preferredIndex) {
+    if (placements.empty()) return false;
+    const auto preferred = std::ranges::find(
+        placements, preferredIndex, &CandidatePlacement::index);
+    if (preferred == placements.end()) return false;
+    const auto pinned = [&](const CandidatePlacement &placement) {
+        const auto kind = candidates[placement.index].kind;
+        return kind == CandidateKind::PinnedSingle ||
+               kind == CandidateKind::PinnedPhrase;
+    };
+    if (pinned(placements.front()) || pinned(*preferred)) return false;
+    auto displaced = *preferred;
+    for (auto current = placements.begin(); current != preferred + 1; ++current) {
+        if (!pinned(*current)) std::swap(displaced, *current);
+    }
+    return true;
+}
+
 FirstPageCandidateOrder
 abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
                            size_t capacity) {
@@ -323,16 +343,21 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     std::iota(order.begin(), order.end(), size_t{0});
     const auto best = std::ranges::find_if(candidates, &FirstPageCandidateInfo::bestAbbreviation);
     capacity = std::min(capacity, count);
-    if (!capacity || best == candidates.end()) return {std::move(order), capacity};
+    if (!capacity || best == candidates.end() ||
+        (capacity == 1 && candidates.front().fallback))
+        return {std::move(order), capacity};
+    const auto requestedCapacity = capacity;
     const auto bestIndex = static_cast<size_t>(best - candidates.begin());
     std::vector<bool> used(count, false);
     std::vector<bool> reserved(count, false);
     for (size_t index = 0; index < count; ++index) {
         if (candidates[index].fixed) used[index] = reserved[index] = true;
     }
-    const auto fallback = std::ranges::find_if(candidates, &FirstPageCandidateInfo::fallback);
-    const size_t fallbackSlot = capacity > 1 ? 1 : 0;
-    if (!reserved[fallbackSlot] && fallback != candidates.end()) {
+    const auto fallback = capacity >= 4
+        ? std::ranges::find_if(candidates, &FirstPageCandidateInfo::fallback)
+        : candidates.end();
+    constexpr size_t fallbackSlot = 1;
+    if (fallback != candidates.end() && !reserved[fallbackSlot]) {
         const auto index = static_cast<size_t>(fallback - candidates.begin());
         if (!candidates[index].fixed && index != bestIndex) {
             order[fallbackSlot] = index;
@@ -377,6 +402,13 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
             capacity = std::max(ordinal, fixedBoundary);
             break;
         }
+    }
+    if (capacity < 4 && fallback != candidates.end()) {
+        // Deferring extra abbreviations can leave fewer visible candidates
+        // than the configured capacity. Recompute without a reserved recovery.
+        std::vector<FirstPageCandidateInfo> unpinned(candidates.begin(), candidates.end());
+        for (auto &candidate : unpinned) candidate.fallback = false;
+        return abbreviationFirstPageOrder(unpinned, requestedCapacity);
     }
     return {std::move(order), capacity};
 }
