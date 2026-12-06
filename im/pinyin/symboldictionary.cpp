@@ -5,9 +5,12 @@
  *
  */
 #include "symboldictionary.h"
+#include <algorithm>
+#include <cstdlib>
 #include <cstdint>
 #include <fcitx-utils/macros.h>
 #include <fcitx-utils/stringutils.h>
+#include <fcitx-utils/utf8.h>
 #include <istream>
 #include <limits>
 #include <optional>
@@ -107,6 +110,28 @@ void SymbolDict::load(std::istream &in) {
             data_[index].push_back(value);
         }
     }
+    // Generic flag suggestions start with a neutral flag, then the app's region.
+    std::vector<std::string> preferredFlags{"🏳️"};
+    const auto *region = std::getenv("FCITX_FLAG_REGION");
+    if (region && std::string_view(region).size() == 2 &&
+        region[0] >= 'A' && region[0] <= 'Z' &&
+        region[1] >= 'A' && region[1] <= 'Z') {
+        preferredFlags.push_back(utf8::UCS4ToUTF8(0x1f1e6 + region[0] - 'A') +
+                                 utf8::UCS4ToUTF8(0x1f1e6 + region[1] - 'A'));
+    }
+    for (const auto *key : {"旗帜", "旗幟", "旗子"}) {
+        const auto index = index_.exactMatchSearch(key);
+        if (TrieType::isNoValue(index)) {
+            continue;
+        }
+        auto flags = preferredFlags;
+        for (const auto &symbol : data_[index]) {
+            if (std::find(flags.begin(), flags.end(), symbol) == flags.end()) {
+                flags.push_back(symbol);
+            }
+        }
+        data_[index] = std::move(flags);
+    }
     index_.shrink_tail();
     data_.shrink_to_fit();
 }
@@ -117,12 +142,28 @@ const std::vector<std::string> *SymbolDict::lookup(std::string_view key) const {
         return nullptr;
     }
 
+    const auto *region = std::getenv("FCITX_RECENT_FLAG_REGION");
+    if ((key == "旗帜" || key == "旗幟" || key == "旗子") && region &&
+        std::string_view(region).size() == 2 && region[0] >= 'A' &&
+        region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z') {
+        const auto flag = utf8::UCS4ToUTF8(0x1f1e6 + region[0] - 'A') +
+                          utf8::UCS4ToUTF8(0x1f1e6 + region[1] - 'A');
+        auto &flags = prioritizedFlags_[std::string(key)];
+        flags = {flag};
+        for (const auto &symbol : data_[index]) {
+            if (symbol != flag) {
+                flags.push_back(symbol);
+            }
+        }
+        return &flags;
+    }
     return &data_[index];
 }
 
 void SymbolDict::clear() {
     index_.clear();
     data_.clear();
+    prioritizedFlags_.clear();
 }
 
 } // namespace fcitx

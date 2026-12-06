@@ -13,6 +13,7 @@
 #include <libime/core/datrie.h>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace fcitx {
@@ -30,6 +31,8 @@ public:
 private:
     TrieType index_;
     std::vector<std::vector<std::string>> data_;
+    mutable std::unordered_map<std::string, std::vector<std::string>>
+        prioritizedFlags_;
 };
 
 } // namespace fcitx
