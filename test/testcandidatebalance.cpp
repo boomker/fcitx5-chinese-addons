@@ -114,6 +114,14 @@ void testTwoKeyOrder() {
                   {"字三", Kind::Single},
                   {"字四", Kind::Single}},
                  "词一 ok 字一 字二 字三 字四 词二");
+    // A second English word cannot take a vacant slot after the single
+    // characters run out.
+    expectTwoKey({{"一", Kind::Single},
+                  {"on", Kind::CommonEnglish},
+                  {"in", Kind::CommonEnglish},
+                  {"词组", Kind::Phrase},
+                  {"字", Kind::LooseSingle}},
+                 "一 on 词组 字 in");
 }
 
 void testCorrectionLead() {
@@ -267,6 +275,14 @@ void testEveryCandidateIsPlacedOnce() {
 }
 
 void testAbbreviationPageOrder() {
+    // Deferred English must survive pagination without needing a protected
+    // abbreviation to activate the first-page policy.
+    std::vector<FirstPageCandidateInfo> mixed(6);
+    mixed[2].deferredFallback = true;
+    const auto mixedOrder = abbreviationFirstPageOrder(mixed, 4);
+    FCITX_ASSERT(mixedOrder.firstPageSize == 4);
+    FCITX_ASSERT((mixedOrder.indices == std::vector<size_t>{0, 1, 3, 4, 2, 5}));
+
     std::vector<FirstPageCandidateInfo> candidates(12);
     candidates[1].abbreviation = true;
     candidates[2].fixed = true;

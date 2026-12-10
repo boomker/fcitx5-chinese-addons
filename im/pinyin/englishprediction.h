@@ -5,7 +5,9 @@
 #define _PINYIN_ENGLISHPREDICTION_H_
 
 #include <cstddef>
+#include <functional>
 #include <istream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,8 +21,12 @@ struct EnglishPrediction {
 class EnglishPredictor {
 public:
     bool load(std::istream &stream);
+    // Apply the filter before ranking. With a preferred length, take up to
+    // limit matches in each length group and return the preferred group first.
     std::vector<EnglishPrediction>
-    match(const std::vector<std::string> &letters, size_t limit) const;
+    match(const std::vector<std::string> &letters, size_t limit,
+          const std::function<bool(const EnglishPrediction &)> &accept = {},
+          std::optional<size_t> preferredMaxLength = std::nullopt) const;
 
 private:
     std::vector<EnglishPrediction> words_;

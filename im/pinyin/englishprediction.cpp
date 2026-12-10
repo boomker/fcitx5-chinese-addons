@@ -59,15 +59,17 @@ bool EnglishPredictor::load(std::istream &stream) {
     return true;
 }
 
-std::vector<EnglishPrediction>
-EnglishPredictor::match(const std::vector<std::string> &letters,
-                        size_t limit) const {
+std::vector<EnglishPrediction> EnglishPredictor::match(
+    const std::vector<std::string> &letters, size_t limit,
+    const std::function<bool(const EnglishPrediction &)> &accept,
+    std::optional<size_t> preferredMaxLength) const {
     if (letters.empty() || !limit ||
         std::ranges::any_of(letters,
                             [](const auto &set) { return set.empty(); })) {
         return {};
     }
     std::vector<EnglishPrediction> matches;
+    std::vector<EnglishPrediction> longerMatches;
     for (const auto &entry : words_) {
         if (entry.word.size() < letters.size())
             continue;
@@ -78,8 +80,13 @@ EnglishPredictor::match(const std::vector<std::string> &letters,
                 break;
             }
         }
-        if (matchesPrefix)
-            matches.push_back(entry);
+        if (matchesPrefix && (!accept || accept(entry))) {
+            auto &group =
+                preferredMaxLength && entry.word.size() > *preferredMaxLength
+                    ? longerMatches
+                    : matches;
+            group.push_back(entry);
+        }
     }
     const auto rank = [&](const auto &entry) {
         return std::tuple{entry.word.size() != letters.size(),
@@ -89,9 +96,14 @@ EnglishPredictor::match(const std::vector<std::string> &letters,
     const auto less = [&](const auto &left, const auto &right) {
         return rank(left) < rank(right);
     };
-    const auto end = matches.begin() + std::min(limit, matches.size());
-    std::partial_sort(matches.begin(), end, matches.end(), less);
-    matches.erase(end, matches.end());
+    const auto keepBest = [&](std::vector<EnglishPrediction> &group) {
+        const auto end = group.begin() + std::min(limit, group.size());
+        std::partial_sort(group.begin(), end, group.end(), less);
+        group.erase(end, group.end());
+    };
+    keepBest(matches);
+    keepBest(longerMatches);
+    std::ranges::move(longerMatches, std::back_inserter(matches));
     return matches;
 }
 

@@ -83,6 +83,9 @@ public:
     virtual bool isShuangpinCorrection() const { return false; }
     bool isPreferredFallback() const { return preferredFallback_; }
     void setPreferredFallback(bool preferred) { preferredFallback_ = preferred; }
+    // The frontend already uses this flag to skip a candidate on the first
+    // page while keeping its native index available for later pages.
+    void deferFromFirstPage() { setDeferredFallback(true); }
 
     void setSortOrder(CandidateOrder order) { order_ = order; }
 

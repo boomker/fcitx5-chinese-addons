@@ -220,23 +220,31 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
     std::array<std::vector<size_t>, RestGroupCount> rest;
 
     FrontPage front(limits.frontSize);
-    size_t phrases = 0;
+    // Presentation can bring the best abbreviation onto the first page
+    // from deeper in the list. It uses one of the word slots.
+    size_t phrases =
+        std::ranges::any_of(candidates, &CandidateInfo::bestAbbreviation);
+    bool english = false;
     const auto placeOnFront = [&](size_t index) {
-        if (isWord(candidates[index].kind)) {
+        const auto &candidate = candidates[index];
+        if (isWord(candidate.kind) && !candidate.bestAbbreviation) {
             phrases++;
         }
-        result.push_back(front.place(index, candidates[index]));
+        english |= candidate.kind == CandidateKind::CommonEnglish;
+        result.push_back(front.place(index, candidate));
     };
 
     // Whether a word was held back. Only the characters of the syllable may
     // overtake it, so the candidates the engine ranks below it wait as well.
     bool held = false;
     for (const auto index : leadingOrder(candidates)) {
-        const auto kind = candidates[index].kind;
-        bool onFront = !front.full() && kind != CandidateKind::RareEnglish;
+        const auto &candidate = candidates[index];
+        const auto kind = candidate.kind;
+        bool onFront = !front.full() && kind != CandidateKind::RareEnglish &&
+                       !(english && kind == CandidateKind::CommonEnglish);
         // A pinned word stays even when the allowance is used up.
         if (onFront && isWord(kind) && kind != CandidateKind::PinnedPhrase &&
-            phrases >= limits.frontPhrases) {
+            !candidate.bestAbbreviation && phrases >= limits.frontPhrases) {
             onFront = false;
             held = true;
         }
@@ -253,12 +261,14 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
     // Too few characters to fill the front page: the keys abbreviate a word
     // then, so the words that were held back take the room that is left.
     for (const auto group : {RestPhrase, RestLoose}) {
-        auto &indices = rest[group];
-        auto next = indices.begin();
-        for (; next != indices.end() && !front.full(); ++next) {
-            placeOnFront(*next);
-        }
-        indices.erase(indices.begin(), next);
+        std::erase_if(rest[group], [&](size_t index) {
+            if (front.full() || (english && candidates[index].kind ==
+                                                CandidateKind::CommonEnglish)) {
+                return false;
+            }
+            placeOnFront(index);
+            return true;
+        });
     }
 
     for (const auto &group : rest) {
@@ -342,9 +352,12 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     std::vector<size_t> order(count);
     std::iota(order.begin(), order.end(), size_t{0});
     const auto best = std::ranges::find_if(candidates, &FirstPageCandidateInfo::bestAbbreviation);
+    const bool hasBest = best != candidates.end();
     capacity = std::min(capacity, count);
-    if (!capacity || best == candidates.end() ||
-        (capacity == 1 && candidates.front().fallback))
+    if (!capacity || (capacity == 1 && candidates.front().fallback) ||
+        (!hasBest &&
+         std::ranges::none_of(candidates,
+                              &FirstPageCandidateInfo::deferredFallback)))
         return {std::move(order), capacity};
     const auto requestedCapacity = capacity;
     const auto bestIndex = static_cast<size_t>(best - candidates.begin());
@@ -353,9 +366,11 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     for (size_t index = 0; index < count; ++index) {
         if (candidates[index].fixed) used[index] = reserved[index] = true;
     }
-    const auto fallback = capacity >= 4
-        ? std::ranges::find_if(candidates, &FirstPageCandidateInfo::fallback)
-        : candidates.end();
+    const auto fallback =
+        hasBest && capacity >= 4
+            ? std::ranges::find_if(candidates,
+                                   &FirstPageCandidateInfo::fallback)
+            : candidates.end();
     constexpr size_t fallbackSlot = 1;
     if (fallback != candidates.end() && !reserved[fallbackSlot]) {
         const auto index = static_cast<size_t>(fallback - candidates.begin());
@@ -368,14 +383,17 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     for (size_t index = 0; index < capacity; ++index)
         if (!reserved[index]) frontSlots.push_back(index);
     const auto delayed = [&](size_t index) {
-        return (candidates[index].abbreviation && index != bestIndex) ||
-               candidates[index].deferredFallback || candidates[index].rareEnglish ||
-               (candidates[index].rareCompletion && index != bestIndex);
+        const auto &candidate = candidates[index];
+        return candidate.deferredFallback ||
+               (hasBest &&
+                (candidate.rareEnglish ||
+                 ((candidate.abbreviation || candidate.rareCompletion) &&
+                  index != bestIndex)));
     };
     std::vector<size_t> front;
     for (size_t index = 0; index < count && front.size() < frontSlots.size(); ++index)
         if (!used[index] && !delayed(index)) front.push_back(index);
-    if (!used[bestIndex] && !frontSlots.empty() &&
+    if (hasBest && !used[bestIndex] && !frontSlots.empty() &&
         std::ranges::find(front, bestIndex) == front.end()) {
         if (front.size() < frontSlots.size()) front.push_back(bestIndex);
         else front.back() = bestIndex;
@@ -385,9 +403,13 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
         used[front[index]] = reserved[frontSlots[index]] = true;
     }
     std::vector<size_t> rest;
-    for (const bool delay : {false, true})
-        for (size_t index = 0; index < count; ++index)
-            if (!used[index] && delayed(index) == delay) rest.push_back(index);
+    for (size_t index = 0; index < count; ++index)
+        if (!used[index])
+            rest.push_back(index);
+    if (hasBest) {
+        std::ranges::stable_partition(
+            rest, [&](size_t index) { return !delayed(index); });
+    }
     size_t next = 0;
     for (size_t index = 0; index < count; ++index)
         if (!reserved[index]) order[index] = rest[next++];

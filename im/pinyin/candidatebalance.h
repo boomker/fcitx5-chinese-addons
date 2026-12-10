@@ -43,6 +43,7 @@ struct CandidateInfo {
     size_t attachedCount = 0;
     // Whether a foldable run of symbols such as emoji follows this one.
     bool hasSymbol = false;
+    bool bestAbbreviation = false;
 };
 
 struct CandidatePlacement {

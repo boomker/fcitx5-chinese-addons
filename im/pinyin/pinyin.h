@@ -586,6 +586,7 @@ private:
     bool shouldLearn(const InputContext *inputContext) const;
     // Loaded when first asked for.
     const FrequentEnglishWords &frequentEnglishWords();
+    const EnglishPredictor &englishPredictor();
 
     void cloudPinyinSelected(InputContext *inputContext,
                              const std::string &selected,

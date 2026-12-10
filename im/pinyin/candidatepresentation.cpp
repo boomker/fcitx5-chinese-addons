@@ -151,11 +151,14 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         firstSymbolSource_ = nullptr;
         automaticSymbols_ = true;
     }
-    const bool abbreviationPage = automaticSymbols_ && std::ranges::any_of(
-        ordinary, [](const CandidateWord *word) { return word->isBestAbbreviation(); });
-    std::unordered_set<const CandidateWord *> abbreviationSources;
-    const CandidateWord *abbreviationSymbolSource = nullptr;
-    if (abbreviationPage) {
+    const bool planFirstPage =
+        automaticSymbols_ &&
+        std::ranges::any_of(ordinary, [](const CandidateWord *word) {
+            return word->isBestAbbreviation() || word->isDeferredFallback();
+        });
+    std::unordered_set<const CandidateWord *> plannedRoots;
+    const CandidateWord *plannedSymbolSource = nullptr;
+    if (planFirstPage) {
         std::vector<FirstPageCandidateInfo> rootInfos;
         for (const auto *word : ordinary) {
             const auto *pinyin = dynamic_cast<const PinyinAbstractCandidateWord *>(word);
@@ -169,20 +172,20 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
                                  completion && completion->isRareCompletion()});
         }
         auto plan = abbreviationFirstPageOrder(rootInfos, pageSize_);
-        if (foldSymbols_ && pageSize_ > 1) {
+        if (pageSize_ > 1) {
             const auto withSymbol = abbreviationFirstPageOrder(rootInfos, pageSize_ - 1);
             for (size_t ordinal = 0; ordinal < withSymbol.firstPageSize; ++ordinal) {
                 const auto *source = ordinary[withSymbol.indices[ordinal]];
                 if (groupIndices.contains(source) && !source->isDeferredFallback() &&
                     (!source->isAbbreviation() || source->isBestAbbreviation())) {
-                    abbreviationSymbolSource = source;
+                    plannedSymbolSource = source;
                     plan = withSymbol;
                     break;
                 }
             }
         }
         for (size_t ordinal = 0; ordinal < plan.firstPageSize; ++ordinal)
-            abbreviationSources.insert(ordinary[plan.indices[ordinal]]);
+            plannedRoots.insert(ordinary[plan.indices[ordinal]]);
     }
     std::unordered_set<const CandidateWord *> frontSources;
     size_t explicitBoundary = 0;
@@ -202,15 +205,18 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     words_.clear();
     symbols_.clear();
     symbolOrigins_.clear();
-    std::vector<size_t> deferred;
+    // A group's first symbol can be visible without folding the remaining
+    // symbols into it. Keep its remaining symbols together after page one.
+    std::vector<std::pair<size_t, size_t>> deferred;
     std::unordered_set<size_t> emitted;
-    const auto appendGroup = [&](size_t groupIndex, bool folded, bool sourceComment) {
+    const auto appendGroup = [&](size_t groupIndex, bool headOnly,
+                                 bool sourceComment, size_t start = 0) {
         const auto &group = groups[groupIndex];
-        const size_t count = folded ? 1 : group.symbols.size();
-        for (size_t index = 0; index < count; ++index) {
+        const size_t end = headOnly ? 1 : group.symbols.size();
+        for (size_t index = start; index < end; ++index) {
             const auto &symbol = group.symbols[index];
             auto copy = symbol.original->cloneSymbol(symbol.text);
-            if (folded) {
+            if (headOnly && foldSymbols_) {
                 std::vector<std::string> rest;
                 for (size_t next = 1; next < group.symbols.size(); ++next)
                     rest.push_back(group.symbols[next].text);
@@ -227,39 +233,44 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         emitted.insert(groupIndex);
     };
     bool frontFinished = false;
-    bool firstSymbolPlaced = false;
+    const CandidateWord *firstSymbol = nullptr;
     firstPageLength_ = 0;
     const auto finishFront = [&] {
         firstPageLength_ = static_cast<int>(words_.size());
-        for (const auto index : deferred) appendGroup(index, false, true);
+        for (const auto &[index, start] : deferred)
+            appendGroup(index, false, true, start);
         deferred.clear();
         frontFinished = true;
     };
     for (size_t index = 0; index < ordinary.size(); ++index) {
         const auto *word = ordinary[index];
         words_.push_back(word);
-        const bool onFront = abbreviationPage
-                                 ? abbreviationSources.contains(word)
-                                 : automaticSymbols_ ? !frontFinished
-                                                     : frontSources.contains(word);
+        const bool onFront = planFirstPage       ? plannedRoots.contains(word)
+                             : automaticSymbols_ ? !frontFinished
+                                                 : frontSources.contains(word);
         if (auto group = groupIndices.find(word); group != groupIndices.end()) {
-            const bool fold = foldSymbols_ && onFront && !firstSymbolPlaced &&
-                              (abbreviationPage ? abbreviationSymbolSource == word :
-                               automaticSymbols_
-                                   ? static_cast<int>(words_.size()) < pageSize_
-                                   : firstSymbolSource_ == word);
-            if (fold) {
+            const bool showHead =
+                onFront && !firstSymbol &&
+                (planFirstPage ? plannedSymbolSource == word
+                 : automaticSymbols_
+                     ? static_cast<int>(words_.size()) < pageSize_
+                     : firstSymbolSource_ == word);
+            if (showHead) {
                 appendGroup(group->second, true, false);
-                firstSymbolPlaced = true;
-            } else if (foldSymbols_ && onFront) {
-                deferred.push_back(group->second);
+                firstSymbol = words_.back();
+                if (!foldSymbols_ && groups[group->second].symbols.size() > 1) {
+                    deferred.emplace_back(group->second, 1);
+                }
+            } else if (onFront) {
+                deferred.emplace_back(group->second, 0);
             } else {
                 appendGroup(group->second, false, false);
             }
         }
         if (!frontFinished &&
             (automaticSymbols_
-                 ? !abbreviationPage && static_cast<int>(words_.size()) >= pageSize_
+                 ? !planFirstPage &&
+                       static_cast<int>(words_.size()) >= pageSize_
                  : hasExplicitBoundary && index + 1 >= explicitBoundary)) {
             finishFront();
         }
@@ -273,8 +284,9 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     pageIndices_.clear();
     std::vector<bool> used(words_.size(), false);
     if (automaticSymbols_) {
-        firstPageLength_ = abbreviationPage ? std::min<int>(words_.size(), pageSize_)
-                                           : std::min(firstPageLength_, pageSize_);
+        firstPageLength_ = planFirstPage
+                               ? std::min<int>(words_.size(), pageSize_)
+                               : std::min(firstPageLength_, pageSize_);
         std::vector<FirstPageCandidateInfo> infos;
         infos.reserve(words_.size());
         for (const auto *word : words_) {
@@ -285,21 +297,21 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             const bool deferredSource = source &&
                 ((source->isAbbreviation() && !source->isBestAbbreviation()) ||
                  source->isDeferredFallback());
-            infos.push_back({pinyin && (pinyin->isCustomPhrase() ||
-                                       pinyin->isPreferredFallback()),
-                             word->isAbbreviation(), word->isBestAbbreviation(),
-                             word->isFallback(),
-                             word->isDeferredFallback() || deferredSource ||
-                                 (abbreviationPage && source &&
-                                  (source != abbreviationSymbolSource ||
-                                   !abbreviationSources.contains(source))),
-                             spell && spell->isRareEnglish(),
-                             completion && completion->isRareCompletion()});
+            infos.push_back(
+                {pinyin && (pinyin->isCustomPhrase() ||
+                            pinyin->isPreferredFallback()),
+                 word->isAbbreviation(), word->isBestAbbreviation(),
+                 word->isFallback(),
+                 word->isDeferredFallback() || deferredSource ||
+                     (planFirstPage && source &&
+                      (word != firstSymbol || !plannedRoots.contains(source))),
+                 spell && spell->isRareEnglish(),
+                 completion && completion->isRareCompletion()});
         }
         auto mapping = abbreviationFirstPageOrder(infos, firstPageLength_);
-        if (abbreviationPage && abbreviationSymbolSource) {
-            const auto sourceIndex = std::find(words_.begin(), words_.end(),
-                                               abbreviationSymbolSource);
+        if (planFirstPage && plannedSymbolSource) {
+            const auto sourceIndex =
+                std::find(words_.begin(), words_.end(), plannedSymbolSource);
             const auto sourceVisible = sourceIndex != words_.end() &&
                 std::find(mapping.indices.begin(),
                           mapping.indices.begin() + mapping.firstPageSize,
@@ -314,8 +326,19 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
                 mapping = abbreviationFirstPageOrder(infos, firstPageLength_);
             }
         }
-        firstPageLength_ = static_cast<int>(mapping.firstPageSize);
+        // Fixed slots can leave holes in the plan. Keep their candidates
+        // visible without using deferred candidates to fill those holes.
+        for (size_t slot = 0; slot < mapping.firstPageSize; ++slot) {
+            const auto index = mapping.indices[slot];
+            if (infos[index].deferredFallback && !infos[index].fixed)
+                continue;
+            pageIndices_.push_back(static_cast<int>(index));
+            used[index] = true;
+        }
+        firstPageLength_ = static_cast<int>(pageIndices_.size());
         for (const auto index : mapping.indices) {
+            if (used[index])
+                continue;
             pageIndices_.push_back(static_cast<int>(index));
             used[index] = true;
         }
