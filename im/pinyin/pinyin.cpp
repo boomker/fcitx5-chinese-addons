@@ -429,6 +429,16 @@ bool isEnglishCandidate(std::string_view text) {
            std::ranges::all_of(text, [](unsigned char c) { return c < 0x80; });
 }
 
+bool isEnglishWord(std::string_view text) {
+    const auto isLetter = [](char c) {
+        return charutils::islower(c) || charutils::isupper(c);
+    };
+    return !text.empty() && isLetter(text.front()) && isLetter(text.back()) &&
+           std::ranges::all_of(text, [&](char c) {
+               return isLetter(c) || c == '\'' || c == '-';
+           });
+}
+
 size_t maxEnglishLengthOnFirstPage(size_t inputLength) {
     return 2 * inputLength;
 }
@@ -557,16 +567,17 @@ public:
             return;
         }
         const auto *state = inputContext->propertyFor(&engine_->factory());
-        if (!state->englishInput_ || state->literalInput_.userInput() != input_ ||
-            state->englishGroups_ != groups_) {
+        if (!state->englishInput_ ||
+            state->literalInput_.userInput() != input_ ||
+            state->englishGroups_ != groups_ ||
+            !word_.starts_with(state->englishInputPrefix_)) {
             return;
         }
-        const bool seedEnglishPrediction =
-            !word_.empty() && std::ranges::all_of(word_, [](unsigned char c) {
-                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-            });
-        if (seedEnglishPrediction) {
-            engine_->selectEnglishCandidate(inputContext, word_);
+        const auto prefixLength = state->englishInputPrefix_.size();
+        const auto word = std::string_view(word_).substr(prefixLength);
+        if (isEnglishWord(word)) {
+            engine_->selectEnglishCandidate(inputContext, word_,
+                                            std::string(word));
             return;
         }
         inputContext->commitString(word_);
@@ -1513,6 +1524,19 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
     }
     inputContext->inputPanel().reset();
     state->shuangpinCorrectionScope_.clear();
+    auto &history = ime_->model()->history();
+    const bool sensitive = inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive);
+    const auto englishFrequency = [&](std::string_view word) {
+        return sensitive ? 0 : history.rawUnigramFrequency({word, ""});
+    };
+    const auto rankEnglishHints = [&](std::vector<std::string> &words,
+                                      size_t maxFirstPageLength) {
+        std::ranges::stable_sort(words, {}, [&](const std::string &word) {
+            return std::pair{word.size() > maxFirstPageLength,
+                             -englishFrequency(word)};
+        });
+    };
     auto remainingEnglishCompletions = *config_.englishLongWordCandidateLimit;
     const auto takeCompletionSlot = [](int &remaining) {
         if (remaining == 0) {
@@ -1588,25 +1612,37 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     hasFirstPageCompletion |= !deferred;
                 }
             };
+            std::vector<std::string> englishWords;
             if (!state->englishGroups_.empty()) {
+                const bool hasUpper =
+                    std::ranges::any_of(input, charutils::isupper);
                 const bool allUpper =
                     std::ranges::count_if(input, charutils::isupper) > 1 &&
                     std::ranges::none_of(input, charutils::islower);
-                for (const auto &match : englishPredictor().match(
-                         state->englishGroups_, 64,
-                         [&](const EnglishPrediction &match) {
-                             return wildcard || remainingEnglishCompletions ||
-                                    match.word.size() == prefixLength;
-                         },
-                         maxFirstPageLength)) {
-                    auto word = match.word;
+                const auto displayWord = [&](std::string word) {
                     for (size_t i = 0; i < word.size(); ++i) {
                         if (allUpper || (i < input.size() &&
                                          charutils::isupper(input[i]))) {
                             word[i] = charutils::toupper(word[i]);
                         }
                     }
-                    appendEnglishCandidate(std::move(word));
+                    return word;
+                };
+                for (auto &match : englishPredictor().match(
+                         state->englishGroups_, 64,
+                         [&](const EnglishPrediction &match) {
+                             return wildcard || remainingEnglishCompletions ||
+                                    match.word.size() == prefixLength;
+                         },
+                         maxFirstPageLength,
+                         [&](std::string_view word) {
+                             if (hasUpper) {
+                                 return englishFrequency(
+                                     displayWord(std::string(word)));
+                             }
+                             return englishFrequency(word);
+                         })) {
+                    englishWords.push_back(displayWord(std::move(match.word)));
                 }
             }
             if (!wildcard && !groupedEnglish && spell()) {
@@ -1615,9 +1651,13 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     std::max<size_t>(10, *config_.pageSize));
                 for (const auto &hint : hints) {
                     if (isEnglishCandidate(hint)) {
-                        appendEnglishCandidate(hint);
+                        englishWords.push_back(hint);
                     }
                 }
+                rankEnglishHints(englishWords, maxFirstPageLength);
+            }
+            for (auto &word : englishWords) {
+                appendEnglishCandidate(std::move(word));
             }
             if (wildcard && !hasFirstPageCompletion) {
                 candidates->append<LiteralCandidateWord>(
@@ -1670,18 +1710,23 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     {{previousEnglish, ""}});
             }
             state->context_.learn();
+            // If we already add the full sentence for cross-language
+            // prediction, it also records the English selections.
+            auto selectedWords = context.selectedWordsWithPinyin();
             if (!previousEnglish.empty() && !sentence.empty() &&
-                utf8::getChar(sentence) >= 0x80) {
-                auto &history = ime_->model()->history();
-                if (!history.containsBigram(previousEnglish, sentence)) {
-                    auto nextWords = state->context_.selectedWordsWithPinyin();
-                    if (!nextWords.empty() &&
-                        std::ranges::none_of(nextWords, [](const auto &word) {
-                            return word.first.empty();
-                        })) {
-                        nextWords.insert(nextWords.begin(),
-                                         {previousEnglish, ""});
-                        history.addWithCode(nextWords);
+                utf8::getChar(sentence) >= 0x80 &&
+                !history.containsBigram(previousEnglish, sentence) &&
+                !selectedWords.empty() &&
+                std::ranges::none_of(selectedWords, [](const auto &word) {
+                    return word.first.empty();
+                })) {
+                selectedWords.insert(selectedWords.begin(),
+                                     {previousEnglish, ""});
+                history.addWithCode(selectedWords);
+            } else {
+                for (const auto &[word, code] : selectedWords) {
+                    if (code.empty() && isEnglishWord(word)) {
+                        history.addWithCode({{word, ""}});
                     }
                 }
             }
@@ -1759,7 +1804,8 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                                 match.word.size() == letters.size()) &&
                                isCommonEnglish(match.word);
                     },
-                    maxEnglishLengthOnFirstPage(letters.size()));
+                    maxEnglishLengthOnFirstPage(letters.size()),
+                    englishFrequency);
             }
         }
         if (pinyinCandidates.empty() && !correction &&
@@ -1856,8 +1902,9 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 englishNess(parsedPy, context.useShuangpin());
             spellPosition = parsedUpper ? 0 : 1;
             // A short English word can also be valid Chinese syllable codes.
+            std::vector<std::string> spellHints;
             if (exactCommonEnglish) {
-                addSpellCandidate(pyBeforeCursor);
+                spellHints.push_back(pyBeforeCursor);
             }
             if (engNess && spell() && parsedPyCursor >= selectedSentence.size() &&
                 selectedLength <= context.cursor()) {
@@ -1877,9 +1924,12 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     }
                 }
 
-                for (const auto &result : results) {
-                    addSpellCandidate(result);
-                }
+                std::ranges::move(results, std::back_inserter(spellHints));
+            }
+            rankEnglishHints(
+                spellHints, maxEnglishLengthOnFirstPage(pyBeforeCursor.size()));
+            for (const auto &word : spellHints) {
+                addSpellCandidate(word);
             }
         }
         /// }}}
@@ -2160,7 +2210,10 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             infos.push_back(
                 {candidateKind(*candidate, candidateString, pinyinCandidates,
                                pyBeforeCursor.size(), *ime_->model(),
-                               isCommonEnglish),
+                               [&](std::string_view word) {
+                                   return isCommonEnglish(word) ||
+                                          englishFrequency(word) > 0;
+                               }),
                  extra.lua.size() + (!foldSymbolCandidates && extra.symbols
                                          ? extra.symbols->size()
                                          : 0),
@@ -4662,14 +4715,17 @@ void PinyinEngine::reset(const InputMethodEntry & /*entry*/,
 }
 
 void PinyinEngine::selectEnglishCandidate(InputContext *inputContext,
-                                          const std::string &word) {
-    inputContext->commitString(word);
+                                          const std::string &text,
+                                          std::string word) {
+    inputContext->commitString(text);
     doReset(inputContext);
 
     auto *state = inputContext->propertyFor(&factory_);
-    state->lastEnglishCommit_ = word;
-    state->context_.setContextWordsWithPinyin({{word, ""}});
-    ime_->model()->history().addWithCode({{word, ""}});
+    if (shouldLearn(inputContext)) {
+        state->lastEnglishCommit_ = word;
+        state->context_.setContextWordsWithPinyin({{word, ""}});
+        ime_->model()->history().addWithCode({{word, ""}});
+    }
 
     if (*config_.predictionEnabled) {
         state->predictWords_ = std::vector<libime::HistoryBigram::WordWithCode>{

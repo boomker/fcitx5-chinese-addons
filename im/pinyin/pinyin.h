@@ -525,7 +525,7 @@ public:
                InputContextEvent &event) override;
     void doReset(InputContext *inputContext) const;
     void selectEnglishCandidate(InputContext *inputContext,
-                                const std::string &word);
+                                const std::string &text, std::string word);
     void save() override;
     auto &factory() { return factory_; }
     std::string subMode(const InputMethodEntry &entry,

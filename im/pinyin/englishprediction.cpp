@@ -68,7 +68,8 @@ bool EnglishPredictor::hasTrailingWildcard(
 std::vector<EnglishPrediction> EnglishPredictor::match(
     const std::vector<std::string> &letters, size_t limit,
     const std::function<bool(const EnglishPrediction &)> &accept,
-    std::optional<size_t> preferredMaxLength) const {
+    std::optional<size_t> preferredMaxLength,
+    const std::function<int32_t(std::string_view)> &learnedFrequency) const {
     const bool wildcard = hasTrailingWildcard(letters);
     const auto prefix = std::span(letters).first(letters.size() - wildcard);
     if (prefix.empty() || !limit ||
@@ -76,8 +77,12 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
                             [](const auto &set) { return set.empty(); })) {
         return {};
     }
-    std::vector<EnglishPrediction> matches;
-    std::vector<EnglishPrediction> longerMatches;
+    struct RankedMatch {
+        const EnglishPrediction *entry;
+        int32_t learned;
+    };
+    std::vector<RankedMatch> matches;
+    std::vector<RankedMatch> longerMatches;
     const EnglishPrediction *bestExact = nullptr;
     for (const auto &entry : words_) {
         if (entry.word.size() < prefix.size())
@@ -98,30 +103,38 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
                 preferredMaxLength && entry.word.size() > *preferredMaxLength
                     ? longerMatches
                     : matches;
-            group.push_back(entry);
+            group.push_back(
+                {&entry, learnedFrequency ? learnedFrequency(entry.word) : 0});
         }
     }
-    const auto rank = [&](const auto &entry) {
+    const auto rank = [&](const RankedMatch &match) {
+        const auto &entry = *match.entry;
         const bool exact = entry.word.size() == prefix.size();
         // With grouped keys, prefer completions of the most likely spelling.
         const bool otherPrefix =
             bestExact && !entry.word.starts_with(bestExact->word);
-        return std::tuple{wildcard ? exact : !exact, otherPrefix,
-                          -static_cast<int>(entry.frequency), entry.word.size(),
-                          entry.word};
+        return std::tuple{wildcard && exact,
+                          -match.learned,
+                          !wildcard && !exact,
+                          otherPrefix,
+                          -static_cast<int>(entry.frequency),
+                          entry.word.size(),
+                          std::string_view(entry.word)};
     };
     const auto less = [&](const auto &left, const auto &right) {
         return rank(left) < rank(right);
     };
-    const auto keepBest = [&](std::vector<EnglishPrediction> &group) {
+    std::vector<EnglishPrediction> result;
+    const auto keepBest = [&](std::vector<RankedMatch> &group) {
         const auto end = group.begin() + std::min(limit, group.size());
         std::partial_sort(group.begin(), end, group.end(), less);
-        group.erase(end, group.end());
+        for (auto it = group.begin(); it != end; ++it) {
+            result.push_back(*it->entry);
+        }
     };
     keepBest(matches);
     keepBest(longerMatches);
-    std::ranges::move(longerMatches, std::back_inserter(matches));
-    return matches;
+    return result;
 }
 
 } // namespace fcitx
