@@ -380,11 +380,20 @@ FCITX_CONFIGURATION(
         longWordCandidateLimit{
             this,
             "LongWordCandidateLimit",
-            _("Maximum Number of Long Word Completion Candidates"),
+            _("Maximum Number of Chinese Completion Candidates"),
             7,
             IntConstrain(0),
             {},
-            {_("Set to 0 to disable prefix completion candidates.")}};
+            {_("Set to 0 to disable Chinese prefix completion candidates.")}};
+    Option<int, IntConstrain, DefaultMarshaller<int>, ToolTipAnnotation>
+        englishLongWordCandidateLimit{
+            this,
+            "EnglishLongWordCandidateLimit",
+            _("Maximum Number of English Completion Candidates"),
+            3,
+            IntConstrain(0),
+            {},
+            {_("Set to 0 to disable automatic English completions.")}};
     Option<int, IntConstrain, DefaultMarshaller<int>, OptionalHideInDescription>
         partialSpLength{this, "PartialSpLength",
                         _("Minimum length for abbreviated pinyin"), 2,

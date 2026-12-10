@@ -1513,6 +1513,14 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
     }
     inputContext->inputPanel().reset();
     state->shuangpinCorrectionScope_.clear();
+    auto remainingEnglishCompletions = *config_.englishLongWordCandidateLimit;
+    const auto takeCompletionSlot = [](int &remaining) {
+        if (remaining == 0) {
+            return false;
+        }
+        --remaining;
+        return true;
+    };
     // Use const ref to avoid accidentally change anything.
     const auto &context = state->context_;
     if (!state->literalInput_.empty()) {
@@ -1566,9 +1574,13 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             bool hasDeferredCompletions = false;
             bool hasFirstPageCompletion = false;
             const auto appendEnglishCandidate = [&](std::string word) {
+                const bool automaticCompletion =
+                    !wildcard && word.size() > prefixLength;
                 const bool deferred = word.size() > maxFirstPageLength;
                 word.insert(0, englishPrefix);
-                if (seen.insert(word).second) {
+                if (seen.insert(word).second &&
+                    (!automaticCompletion ||
+                     takeCompletionSlot(remainingEnglishCompletions))) {
                     candidates->append<LiteralCandidateWord>(
                         this, inputContext, fullInput, std::move(word),
                         deferred);
@@ -1581,7 +1593,12 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     std::ranges::count_if(input, charutils::isupper) > 1 &&
                     std::ranges::none_of(input, charutils::islower);
                 for (const auto &match : englishPredictor().match(
-                         state->englishGroups_, 64, {}, maxFirstPageLength)) {
+                         state->englishGroups_, 64,
+                         [&](const EnglishPrediction &match) {
+                             return wildcard || remainingEnglishCompletions ||
+                                    match.word.size() == prefixLength;
+                         },
+                         maxFirstPageLength)) {
                     auto word = match.word;
                     for (size_t i = 0; i < word.size(); ++i) {
                         if (allUpper || (i < input.size() &&
@@ -2028,6 +2045,30 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         std::ranges::inplace_merge(
             candidates, std::ranges::next(candidates.begin(), middle),
             candidateCompare);
+
+        // The cursor-specific view can add a decoded result from the lattice.
+        // Check the Chinese limit here as well, before producing any pages.
+        auto remainingChineseCompletions = *config_.longWordCandidateLimit;
+        std::erase_if(candidates, [&](const auto &candidate) {
+            if (dynamic_cast<const SpellCandidateWord *>(candidate.get())) {
+                const bool completion =
+                    candidate->text().textLength() > candidate->selectLength();
+                return completion &&
+                       !takeCompletionSlot(remainingEnglishCompletions);
+            }
+            if (!candidate->isPinyinCandidate() || candidate->isCustomPhrase()) {
+                return false;
+            }
+            const auto index = static_cast<const PinyinCandidateWord &>(*candidate)
+                                   .candidateIndex();
+            const auto &sentence = pinyinCandidates[index].sentence();
+            const bool completion = std::ranges::any_of(
+                sentence, [](const auto *node) {
+                    return node->template as<libime::PinyinLatticeNode>()
+                        .isPartialLongWordCompletion();
+                });
+            return completion && !takeCompletionSlot(remainingChineseCompletions);
+        });
 
         // Candidates that are generated from another candidate.
         struct CandidateExtras {
