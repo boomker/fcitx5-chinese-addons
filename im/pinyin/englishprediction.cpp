@@ -3,6 +3,7 @@
  */
 #include "englishprediction.h"
 #include <algorithm>
+#include <bitset>
 #include <cstdint>
 #include <iterator>
 #include <span>
@@ -14,6 +15,9 @@ namespace fcitx {
 
 bool EnglishPredictor::load(std::istream &stream) {
     words_.clear();
+    for (auto &lengths : wordsByInitial_) {
+        lengths.clear();
+    }
     const std::string bytes{std::istreambuf_iterator<char>(stream),
                             std::istreambuf_iterator<char>()};
     std::string_view data(bytes);
@@ -57,6 +61,11 @@ bool EnglishPredictor::load(std::istream &stream) {
         return false;
     }
     words_ = std::move(words);
+    for (uint32_t i = 0; i < words_.size(); ++i) {
+        const auto &word = words_[i].word;
+        wordsByInitial_[static_cast<unsigned char>(word.front())][word.size()]
+            .push_back(i);
+    }
     return true;
 }
 
@@ -69,7 +78,8 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
     const std::vector<std::string> &letters, size_t limit,
     const std::function<bool(const EnglishPrediction &)> &accept,
     std::optional<size_t> preferredMaxLength,
-    const std::function<int32_t(std::string_view)> &learnedFrequency) const {
+    const std::function<int32_t(std::string_view)> &learnedFrequency,
+    bool exactOnly) const {
     const bool wildcard = hasTrailingWildcard(letters);
     const auto prefix = std::span(letters).first(letters.size() - wildcard);
     if (prefix.empty() || !limit ||
@@ -84,27 +94,44 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
     std::vector<RankedMatch> matches;
     std::vector<RankedMatch> longerMatches;
     const EnglishPrediction *bestExact = nullptr;
-    for (const auto &entry : words_) {
-        if (entry.word.size() < prefix.size())
-            continue;
-        bool matchesPrefix = true;
-        for (size_t i = 0; i < prefix.size(); ++i) {
-            if (prefix[i].find(entry.word[i]) == std::string::npos) {
-                matchesPrefix = false;
-                break;
+    const auto matchesPrefix = [&](std::string_view word) {
+        for (size_t i = 1; i < prefix.size(); ++i) {
+            if (prefix[i].find(word[i]) == std::string::npos) {
+                return false;
             }
         }
-        if (matchesPrefix && (!accept || accept(entry))) {
-            if (wildcard && entry.word.size() == prefix.size() &&
-                (!bestExact || entry.frequency > bestExact->frequency)) {
-                bestExact = &entry;
+        return true;
+    };
+    std::bitset<128> visitedInitials;
+    for (const unsigned char initial : prefix.front()) {
+        if (initial >= wordsByInitial_.size() || visitedInitials.test(initial)) {
+            continue;
+        }
+        visitedInitials.set(initial);
+        const auto &lengths = wordsByInitial_[initial];
+        const auto end = exactOnly ? lengths.upper_bound(prefix.size())
+                                   : lengths.end();
+        for (auto bucket = lengths.lower_bound(prefix.size()); bucket != end;
+             ++bucket) {
+            for (const auto index : bucket->second) {
+                const auto &entry = words_[index];
+                if (!matchesPrefix(entry.word) || (accept && !accept(entry))) {
+                    continue;
+                }
+                if (wildcard && entry.word.size() == prefix.size() &&
+                    (!bestExact || entry.frequency > bestExact->frequency ||
+                     (entry.frequency == bestExact->frequency &&
+                      &entry < bestExact))) {
+                    // Preserve dictionary order on a tie across buckets.
+                    bestExact = &entry;
+                }
+                auto &group = preferredMaxLength &&
+                                      entry.word.size() > *preferredMaxLength
+                                  ? longerMatches
+                                  : matches;
+                group.push_back(
+                    {&entry, learnedFrequency ? learnedFrequency(entry.word) : 0});
             }
-            auto &group =
-                preferredMaxLength && entry.word.size() > *preferredMaxLength
-                    ? longerMatches
-                    : matches;
-            group.push_back(
-                {&entry, learnedFrequency ? learnedFrequency(entry.word) : 0});
         }
     }
     const auto rank = [&](const RankedMatch &match) {

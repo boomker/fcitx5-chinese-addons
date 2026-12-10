@@ -1630,10 +1630,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 };
                 for (auto &match : englishPredictor().match(
                          state->englishGroups_, 64,
-                         [&](const EnglishPrediction &match) {
-                             return wildcard || remainingEnglishCompletions ||
-                                    match.word.size() == prefixLength;
-                         },
+                         {},
                          maxFirstPageLength,
                          [&](std::string_view word) {
                              if (hasUpper) {
@@ -1641,7 +1638,8 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                                      displayWord(std::string(word)));
                              }
                              return englishFrequency(word);
-                         })) {
+                         },
+                         !wildcard && remainingEnglishCompletions == 0)) {
                     englishWords.push_back(displayWord(std::move(match.word)));
                 }
             }
@@ -1800,12 +1798,10 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 groupedSpellCandidates = englishPredictor().match(
                     letters, maxGroupedSpellCandidates,
                     [&](const EnglishPrediction &match) {
-                        return (letters.size() > 2 ||
-                                match.word.size() == letters.size()) &&
-                               isCommonEnglish(match.word);
+                        return isCommonEnglish(match.word);
                     },
                     maxEnglishLengthOnFirstPage(letters.size()),
-                    englishFrequency);
+                    englishFrequency, letters.size() == 2);
             }
         }
         if (pinyinCandidates.empty() && !correction &&

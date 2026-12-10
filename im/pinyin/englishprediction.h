@@ -4,10 +4,12 @@
 #ifndef _PINYIN_ENGLISHPREDICTION_H_
 #define _PINYIN_ENGLISHPREDICTION_H_
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <istream>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,15 +30,17 @@ public:
     // limit matches in each length group and return the preferred group first.
     // A trailing "*" group matches any suffix and ranks completions first.
     // Rank learned frequencies ahead of dictionary weights within each group.
+    // An exact-only query never visits longer dictionary entries.
     std::vector<EnglishPrediction>
     match(const std::vector<std::string> &letters, size_t limit,
           const std::function<bool(const EnglishPrediction &)> &accept = {},
           std::optional<size_t> preferredMaxLength = std::nullopt,
-          const std::function<int32_t(std::string_view)> &learnedFrequency = {})
-        const;
+          const std::function<int32_t(std::string_view)> &learnedFrequency = {},
+          bool exactOnly = false) const;
 
 private:
     std::vector<EnglishPrediction> words_;
+    std::array<std::map<size_t, std::vector<uint32_t>>, 128> wordsByInitial_;
 };
 
 } // namespace fcitx
