@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -59,28 +60,40 @@ bool EnglishPredictor::load(std::istream &stream) {
     return true;
 }
 
+bool EnglishPredictor::hasTrailingWildcard(
+    const std::vector<std::string> &letters) {
+    return letters.size() > 1 && letters.back() == "*";
+}
+
 std::vector<EnglishPrediction> EnglishPredictor::match(
     const std::vector<std::string> &letters, size_t limit,
     const std::function<bool(const EnglishPrediction &)> &accept,
     std::optional<size_t> preferredMaxLength) const {
-    if (letters.empty() || !limit ||
-        std::ranges::any_of(letters,
+    const bool wildcard = hasTrailingWildcard(letters);
+    const auto prefix = std::span(letters).first(letters.size() - wildcard);
+    if (prefix.empty() || !limit ||
+        std::ranges::any_of(prefix,
                             [](const auto &set) { return set.empty(); })) {
         return {};
     }
     std::vector<EnglishPrediction> matches;
     std::vector<EnglishPrediction> longerMatches;
+    const EnglishPrediction *bestExact = nullptr;
     for (const auto &entry : words_) {
-        if (entry.word.size() < letters.size())
+        if (entry.word.size() < prefix.size())
             continue;
         bool matchesPrefix = true;
-        for (size_t i = 0; i < letters.size(); ++i) {
-            if (letters[i].find(entry.word[i]) == std::string::npos) {
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            if (prefix[i].find(entry.word[i]) == std::string::npos) {
                 matchesPrefix = false;
                 break;
             }
         }
         if (matchesPrefix && (!accept || accept(entry))) {
+            if (wildcard && entry.word.size() == prefix.size() &&
+                (!bestExact || entry.frequency > bestExact->frequency)) {
+                bestExact = &entry;
+            }
             auto &group =
                 preferredMaxLength && entry.word.size() > *preferredMaxLength
                     ? longerMatches
@@ -89,7 +102,11 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
         }
     }
     const auto rank = [&](const auto &entry) {
-        return std::tuple{entry.word.size() != letters.size(),
+        const bool exact = entry.word.size() == prefix.size();
+        // With grouped keys, prefer completions of the most likely spelling.
+        const bool otherPrefix =
+            bestExact && !entry.word.starts_with(bestExact->word);
+        return std::tuple{wildcard ? exact : !exact, otherPrefix,
                           -static_cast<int>(entry.frequency), entry.word.size(),
                           entry.word};
     };

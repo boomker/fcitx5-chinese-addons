@@ -601,6 +601,7 @@ private:
     bool handleStrokeFilter(KeyEvent &event,
                             const std::shared_future<uint32_t> &keyChr);
     bool handleForgetCandidate(KeyEvent &event);
+    bool handleEnglishWildcard(KeyEvent &event);
     bool handlePunc(KeyEvent &event,
                     const std::shared_future<uint32_t> &keyChr);
     bool handlePuncCandidate(KeyEvent &event);

@@ -489,12 +489,18 @@ std::pair<std::string, size_t> literalPreedit(
                               std::min(prefixChars, state.literalInput_.size());
     if (candidate) {
         const auto word = candidate->text().toString();
+        const bool wildcard =
+            EnglishPredictor::hasTrailingWildcard(state.englishGroups_);
         if (word.starts_with(prefix) &&
+            !(wildcard && word.ends_with('*')) &&
             isEnglishCandidate(std::string_view(word).substr(prefixLength))) {
-            const auto visibleLength = prefixLength + suffixLength;
-            return {word.substr(0, visibleLength),
-                    std::min(state.literalInput_.cursorByChar(),
-                             visibleLength)};
+            auto text = word.substr(0, prefixLength + suffixLength - wildcard);
+            if (wildcard) {
+                text += '*';
+            }
+            const auto cursor =
+                std::min(state.literalInput_.cursorByChar(), text.size());
+            return {std::move(text), cursor};
         }
     }
     // An unmatched group has no exact spelling. Show all its possibilities
@@ -1516,46 +1522,49 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             const auto &englishPrefix = state->englishInputPrefix_;
             const auto input = std::string_view(fullInput).substr(
                 std::min(englishPrefix.size(), fullInput.size()));
+            const bool wildcard =
+                EnglishPredictor::hasTrailingWildcard(state->englishGroups_);
             auto candidates = std::make_unique<CommonCandidateList>();
             candidates->setPageSize(*config_.pageSize);
             candidates->setSelectionKey(selectionKeys_);
             const bool groupedEnglish = hasEnglishGroups(*state);
             std::unordered_set<std::string> seen;
-            size_t customCandidateCount = 0;
-            customPhrase_.foreachMatchingPrefix(
-                state->englishGroups_,
-                [this, inputContext, &candidates, &fullInput, &englishPrefix, &seen,
-                 &customCandidateCount](
-                    const std::string &, const std::vector<CustomPhrase> &results) {
-                    for (const auto &result : results) {
-                        if (result.order() <= 0) {
-                            continue;
-                        }
-                        auto phrase = result.evaluate(
-                            [this, inputContext](std::string_view key) {
-                                return evaluateCustomPhrase(inputContext, key);
-                            });
-                        auto word = englishPrefix + phrase;
-                        if (seen.insert(word).second) {
-                            candidates->append<LiteralCandidateWord>(
-                                this, inputContext, fullInput,
-                                std::move(word));
-                            if (++customCandidateCount >= 64) {
-                                return false;
+            if (!wildcard) {
+                size_t customCandidateCount = 0;
+                customPhrase_.foreachMatchingPrefix(
+                    state->englishGroups_,
+                    [&](const std::string &,
+                        const std::vector<CustomPhrase> &results) {
+                        for (const auto &result : results) {
+                            if (result.order() <= 0) {
+                                continue;
+                            }
+                            auto phrase = result.evaluate(
+                                [this, inputContext](std::string_view key) {
+                                    return evaluateCustomPhrase(inputContext, key);
+                                });
+                            auto word = englishPrefix + phrase;
+                            if (seen.insert(word).second) {
+                                candidates->append<LiteralCandidateWord>(
+                                    this, inputContext, fullInput,
+                                    std::move(word));
+                                if (++customCandidateCount >= 64) {
+                                    return false;
+                                }
                             }
                         }
-                    }
-                    return true;
-                });
-            if (!groupedEnglish) {
-                if (seen.insert(fullInput).second) {
+                        return true;
+                    });
+                if (!groupedEnglish && seen.insert(fullInput).second) {
                     candidates->append<LiteralCandidateWord>(
                         this, inputContext, fullInput, fullInput);
                 }
             }
+            const auto prefixLength = input.size() - wildcard;
             const auto maxFirstPageLength =
-                maxEnglishLengthOnFirstPage(input.size());
+                maxEnglishLengthOnFirstPage(prefixLength);
             bool hasDeferredCompletions = false;
+            bool hasFirstPageCompletion = false;
             const auto appendEnglishCandidate = [&](std::string word) {
                 const bool deferred = word.size() > maxFirstPageLength;
                 word.insert(0, englishPrefix);
@@ -1564,6 +1573,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                         this, inputContext, fullInput, std::move(word),
                         deferred);
                     hasDeferredCompletions |= deferred;
+                    hasFirstPageCompletion |= !deferred;
                 }
             };
             if (!state->englishGroups_.empty()) {
@@ -1582,7 +1592,7 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                     appendEnglishCandidate(std::move(word));
                 }
             }
-            if (!groupedEnglish && spell()) {
+            if (!wildcard && !groupedEnglish && spell()) {
                 const auto hints = spell()->call<ISpell::hintWithProvider>(
                     "en", SpellProvider::Custom, std::string(input),
                     std::max<size_t>(10, *config_.pageSize));
@@ -1591,6 +1601,11 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                         appendEnglishCandidate(hint);
                     }
                 }
+            }
+            if (wildcard && !hasFirstPageCompletion) {
+                candidates->append<LiteralCandidateWord>(
+                    this, inputContext, fullInput,
+                    literalPreedit(*state, nullptr).first);
             }
             if (!candidates->empty()) {
                 candidates->setGlobalCursorIndex(0);
@@ -3734,6 +3749,65 @@ bool PinyinEngine::handleForgetCandidate(KeyEvent &event) {
     return true;
 }
 
+bool PinyinEngine::handleEnglishWildcard(KeyEvent &event) {
+    const auto &key = event.key();
+    if ((!key.check(FcitxKey_asterisk) &&
+         !key.check(FcitxKey_KP_Multiply)) ||
+        !*config_.spellEnabled) {
+        return false;
+    }
+
+    auto *inputContext = event.inputContext();
+    auto *state = inputContext->propertyFor(&factory_);
+    auto &literal = state->literalInput_;
+    auto &context = state->context_;
+    if (state->mode_ != PinyinMode::Normal) {
+        return false;
+    }
+    const auto isLetter = [](char c) {
+        return charutils::islower(c) || charutils::isupper(c);
+    };
+    const auto hasLetters = [&](const auto &groups) {
+        return !groups.empty() &&
+               std::ranges::all_of(groups, [&](const auto &group) {
+                   return std::ranges::any_of(group, isLetter);
+               });
+    };
+    if (literal.empty()) {
+        if (context.empty() || context.cursor() != context.size() ||
+            context.selectedLength() || context.nextSyllableOffset()) {
+            return false;
+        }
+        const auto &input = context.userInput();
+        auto text = state->groupedInput_ ? groupedExactText(input) : input;
+        auto letters = state->groupedInput_
+                           ? groupedEnglishLetters(input, state->groupedKeys_)
+                           : std::vector<std::string>{};
+        if (!state->groupedInput_) {
+            for (const auto c : text) {
+                letters.emplace_back(1, charutils::tolower(c));
+            }
+        }
+        if (!hasLetters(letters)) {
+            return false;
+        }
+        context.clear();
+        setGroupedInput(inputContext, false);
+        // The compact Pinyin buffer already uses '*' as a private key alias.
+        literal.type(text + '*');
+        state->englishInput_ = true;
+        state->englishInputPrefix_.clear();
+        state->englishGroups_ = std::move(letters);
+    } else if (!state->englishInput_ || literal.cursor() != literal.size() ||
+               !hasLetters(state->englishGroups_) || !literal.type('*')) {
+        return false;
+    }
+    state->englishGroups_.emplace_back("*");
+    event.filterAndAccept();
+    updateUI(inputContext);
+    return true;
+}
+
 bool PinyinEngine::handlePunc(KeyEvent &event,
                               const std::shared_future<uint32_t> &keyChr) {
     auto *inputContext = event.inputContext();
@@ -4031,6 +4105,10 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
     }
 
     if (handleCompose(event)) {
+        return;
+    }
+
+    if (handleEnglishWildcard(event)) {
         return;
     }
 

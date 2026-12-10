@@ -21,8 +21,10 @@ struct EnglishPrediction {
 class EnglishPredictor {
 public:
     bool load(std::istream &stream);
+    static bool hasTrailingWildcard(const std::vector<std::string> &letters);
     // Apply the filter before ranking. With a preferred length, take up to
     // limit matches in each length group and return the preferred group first.
+    // A trailing "*" group matches any suffix and ranks completions first.
     std::vector<EnglishPrediction>
     match(const std::vector<std::string> &letters, size_t limit,
           const std::function<bool(const EnglishPrediction &)> &accept = {},
