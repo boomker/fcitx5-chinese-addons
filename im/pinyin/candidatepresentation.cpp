@@ -152,7 +152,7 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         automaticSymbols_ = true;
     }
     const bool planFirstPage =
-        automaticSymbols_ &&
+        automaticSymbols_ && !groupIndices.empty() &&
         std::ranges::any_of(ordinary, [](const CandidateWord *word) {
             return word->isBestAbbreviation() || word->isDeferredFallback();
         });
