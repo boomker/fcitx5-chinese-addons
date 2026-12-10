@@ -471,7 +471,8 @@ void FrequentEnglishWords::load(std::string_view data) {
             break;
         }
         if (weight >= minWeight && length >= minLength) {
-            auto &word = words_.emplace_back(data.substr(0, length));
+            auto &word =
+                words_.emplace_back(data.substr(0, length), weight).first;
             std::ranges::transform(word, word.begin(), charutils::tolower);
         }
         data.remove_prefix(length + 1);
@@ -479,10 +480,16 @@ void FrequentEnglishWords::load(std::string_view data) {
     std::ranges::sort(words_);
 }
 
-bool FrequentEnglishWords::contains(std::string_view word) const {
-    std::string lower(word);
-    std::ranges::transform(lower, lower.begin(), charutils::tolower);
-    return std::ranges::binary_search(words_, lower);
+bool FrequentEnglishWords::contains(std::string_view word,
+                                    bool automaticCompletion) const {
+    // A short prefix can match many words. Limit homepage completions to
+    // roughly the 4,000 most frequent longer words in the bundled dictionary.
+    constexpr unsigned minCompletionWeight = 62000;
+    auto key = std::pair{std::string(word),
+                         automaticCompletion ? minCompletionWeight : 0u};
+    std::ranges::transform(key.first, key.first.begin(), charutils::tolower);
+    const auto match = std::ranges::lower_bound(words_, key);
+    return match != words_.end() && match->first == key.first;
 }
 
 } // namespace fcitx

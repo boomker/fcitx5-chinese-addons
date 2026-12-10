@@ -487,7 +487,9 @@ void testFrequentEnglishDictionary() {
                                              {50000, "world"},
                                              {49999, "obscure"},
                                              {65535, "ok"},
-                                             {60000, "alpha"}});
+                                             {60000, "alpha"},
+                                             {61999, "dakota"},
+                                             {62000, "online"}});
     words.load(dictionary);
     for (std::string_view word : {"hello", "HELLO", "World", "alpha"}) {
         FCITX_ASSERT(words.contains(word)) << word;
@@ -495,6 +497,9 @@ void testFrequentEnglishDictionary() {
     for (std::string_view word : {"obscure", "ok", "missing", ""}) {
         FCITX_ASSERT(!words.contains(word)) << word;
     }
+    FCITX_ASSERT(words.contains("Dakota"));
+    FCITX_ASSERT(!words.contains("Dakota", true));
+    FCITX_ASSERT(words.contains("ONLINE", true));
     // Truncated entries must not produce a partial word or discard earlier
     // complete entries. Bad headers must clear a previous dictionary load.
     words.load(dictionary + std::string("\xff\xffunfinished", 12));

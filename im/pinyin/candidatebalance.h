@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fcitx {
@@ -144,12 +145,13 @@ public:
     // leaves the words that were read up to that point.
     void load(std::string_view data);
 
-    // Whether word is one of them, ignoring case. Only words of at least five
-    // letters are kept; shorter ones are for isCommonShortEnglishWord.
-    bool contains(std::string_view word) const;
+    // Look up the word ignoring case. Only words of at least five letters are
+    // kept. Homepage completions require a higher dictionary weight.
+    bool contains(std::string_view word,
+                  bool automaticCompletion = false) const;
 
 private:
-    std::vector<std::string> words_;
+    std::vector<std::pair<std::string, unsigned>> words_;
 };
 
 } // namespace fcitx

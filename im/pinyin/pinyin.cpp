@@ -1807,15 +1807,21 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         const auto pyBeforeCursor =
             context.userInput().substr(selectedLength, pyLength);
 
+        // The front page is what a user sees without paging or expanding.
+        constexpr size_t minFrontSize = 5;
+        const auto frontSize =
+            std::max<size_t>(minFrontSize, *config_.pageSize);
         const bool twoKey = isTwoKeyShuangpin(context, pyBeforeCursor);
         const bool hasUpper =
             std::ranges::any_of(pyBeforeCursor, charutils::isupper);
         const bool exactCommonEnglish =
             !state->groupedInput_ && *config_.spellEnabled &&
             isCommonShortEnglishWord(pyBeforeCursor);
-        const auto isCommonEnglish = [&](std::string_view word) {
+        const auto isCommonEnglish = [&](std::string_view word,
+                                         bool automaticCompletion = false) {
             return hasUpper || isCommonShortEnglishWord(word) ||
-                   (!twoKey && frequentEnglishWords().contains(word));
+                   (!twoKey &&
+                    frequentEnglishWords().contains(word, automaticCompletion));
         };
         std::vector<EnglishPrediction> groupedSpellCandidates;
         if (state->groupedInput_ && *config_.spellEnabled &&
@@ -1911,7 +1917,32 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         /// }}}
 
         /// Create spell candidate {{{
-        size_t spellPosition = 1;
+        const auto firstSpellPosition = [&] {
+            size_t position = 1;
+            if (sensitive || !context.useShuangpin()) {
+                return position;
+            }
+            // Let learned Chinese choices that already rank near the top
+            // take precedence over the ordinary English suggestion.
+            const auto isLearned = [&](const libime::LatticeNode *node) {
+                const auto &code =
+                    node->as<libime::PinyinLatticeNode>().encodedPinyin();
+                return !code.empty() &&
+                       history.rawUnigramFrequency({node->word(), code}) > 0;
+            };
+            const auto count = std::min(frontSize, pinyinCandidates.size());
+            for (size_t index = position; index < count; ++index) {
+                const auto &sentence = pinyinCandidates[index].sentence();
+                if (!sentence.empty() &&
+                    sentence.back()->to()->index() == pyBeforeCursor.size() &&
+                    std::ranges::all_of(sentence, isLearned)) {
+                    position = index + 1;
+                }
+            }
+            return position;
+        };
+        size_t spellPosition =
+            groupedSpellCandidates.empty() ? 1 : firstSpellPosition();
         const auto addSpellCandidate = [&](const std::string &word) {
             if (!customCandidateMap.contains(word)) {
                 customCandidateMap.emplace(
@@ -1929,7 +1960,6 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 context.preeditWithCursor(libime::PinyinPreeditMode::RawText);
             const auto [parsedUpper, engNess] =
                 englishNess(parsedPy, context.useShuangpin());
-            spellPosition = parsedUpper ? 0 : 1;
             // A short English word can also be valid Chinese syllable codes.
             std::vector<std::string> spellHints;
             if (exactCommonEnglish) {
@@ -1957,8 +1987,11 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             }
             rankEnglishHints(
                 spellHints, maxEnglishLengthOnFirstPage(pyBeforeCursor.size()));
-            for (const auto &word : spellHints) {
-                addSpellCandidate(word);
+            if (!spellHints.empty()) {
+                spellPosition = parsedUpper ? 0 : firstSpellPosition();
+                for (const auto &word : spellHints) {
+                    addSpellCandidate(word);
+                }
             }
         }
         /// }}}
@@ -2240,7 +2273,10 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 {candidateKind(*candidate, candidateString, pinyinCandidates,
                                pyBeforeCursor.size(), *ime_->model(),
                                [&](std::string_view word) {
-                                   return isCommonEnglish(word) ||
+                                   const bool completion =
+                                       context.useShuangpin() &&
+                                       word.size() > pyBeforeCursor.size();
+                                   return isCommonEnglish(word, completion) ||
                                           englishFrequency(word) > 0;
                                }),
                  extra.lua.size() + (!foldSymbolCandidates && extra.symbols
@@ -2261,10 +2297,6 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                 }
             }
         }
-        // The front page is what a user sees without paging or expanding.
-        constexpr size_t minFrontSize = 5;
-        const auto frontSize =
-            std::max<size_t>(minFrontSize, *config_.pageSize);
         auto placements =
             twoKey ? balanceTwoKeyCandidates(infos, {.frontSize = frontSize})
                    : arrangeCandidates(infos, frontSize);
