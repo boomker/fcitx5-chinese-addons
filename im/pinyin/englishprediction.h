@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace fcitx {
@@ -24,6 +25,8 @@ struct EnglishPrediction {
 
 class EnglishPredictor {
 public:
+    using LearnedFrequencies = std::unordered_map<std::string, int32_t>;
+
     bool load(std::istream &stream);
     static bool hasTrailingWildcard(const std::vector<std::string> &letters);
     // Apply the filter before ranking. With a preferred length, take up to
@@ -35,7 +38,7 @@ public:
     match(const std::vector<std::string> &letters, size_t limit,
           const std::function<bool(const EnglishPrediction &)> &accept = {},
           std::optional<size_t> preferredMaxLength = std::nullopt,
-          const std::function<int32_t(std::string_view)> &learnedFrequency = {},
+          const LearnedFrequencies &learnedFrequencies = {},
           bool exactOnly = false) const;
 
 private:

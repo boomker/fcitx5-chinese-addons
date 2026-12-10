@@ -9,6 +9,7 @@
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace fcitx {
@@ -66,6 +67,16 @@ bool EnglishPredictor::load(std::istream &stream) {
         wordsByInitial_[static_cast<unsigned char>(word.front())][word.size()]
             .push_back(i);
     }
+    const auto wordForIndex = [this](uint32_t index) -> std::string_view {
+        return words_[index].word;
+    };
+    for (auto &lengths : wordsByInitial_) {
+        for (auto &[length, indices] : lengths) {
+            if (!std::ranges::is_sorted(indices, {}, wordForIndex)) {
+                std::ranges::sort(indices, {}, wordForIndex);
+            }
+        }
+    }
     return true;
 }
 
@@ -78,8 +89,7 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
     const std::vector<std::string> &letters, size_t limit,
     const std::function<bool(const EnglishPrediction &)> &accept,
     std::optional<size_t> preferredMaxLength,
-    const std::function<int32_t(std::string_view)> &learnedFrequency,
-    bool exactOnly) const {
+    const LearnedFrequencies &learnedFrequencies, bool exactOnly) const {
     const bool wildcard = hasTrailingWildcard(letters);
     const auto prefix = std::span(letters).first(letters.size() - wildcard);
     if (prefix.empty() || !limit ||
@@ -91,9 +101,11 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
         const EnglishPrediction *entry;
         int32_t learned;
     };
-    std::vector<RankedMatch> matches;
-    std::vector<RankedMatch> longerMatches;
+    std::array<std::vector<RankedMatch>, 2> staticMatches;
     const EnglishPrediction *bestExact = nullptr;
+    const auto isLonger = [&](const EnglishPrediction &entry) {
+        return preferredMaxLength && entry.word.size() > *preferredMaxLength;
+    };
     const auto matchesPrefix = [&](std::string_view word) {
         for (size_t i = 1; i < prefix.size(); ++i) {
             if (prefix[i].find(word[i]) == std::string::npos) {
@@ -125,12 +137,39 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
                     // Preserve dictionary order on a tie across buckets.
                     bestExact = &entry;
                 }
-                auto &group = preferredMaxLength &&
-                                      entry.word.size() > *preferredMaxLength
-                                  ? longerMatches
-                                  : matches;
-                group.push_back(
-                    {&entry, learnedFrequency ? learnedFrequency(entry.word) : 0});
+                staticMatches[isLonger(entry)].push_back({&entry, 0});
+            }
+        }
+    }
+
+    std::array<std::vector<RankedMatch>, 2> learnedMatches;
+    std::unordered_set<const EnglishPrediction *> learnedEntries;
+    for (const auto &[word, frequency] : learnedFrequencies) {
+        if (frequency <= 0 || word.size() < prefix.size() ||
+            (exactOnly && word.size() != prefix.size()) ||
+            prefix.front().find(word.front()) == std::string::npos ||
+            !matchesPrefix(word)) {
+            continue;
+        }
+        const auto initial = static_cast<unsigned char>(word.front());
+        if (initial >= wordsByInitial_.size()) {
+            continue;
+        }
+        const auto &lengths = wordsByInitial_[initial];
+        const auto bucket = lengths.find(word.size());
+        if (bucket == lengths.end()) {
+            continue;
+        }
+        const auto entries = std::ranges::equal_range(
+            bucket->second, std::string_view(word), {},
+            [this](uint32_t index) -> std::string_view {
+                return words_[index].word;
+            });
+        for (const auto index : entries) {
+            const auto &entry = words_[index];
+            if (!accept || accept(entry)) {
+                learnedMatches[isLonger(entry)].push_back({&entry, frequency});
+                learnedEntries.insert(&entry);
             }
         }
     }
@@ -155,12 +194,26 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
     const auto keepBest = [&](std::vector<RankedMatch> &group) {
         const auto end = group.begin() + std::min(limit, group.size());
         std::partial_sort(group.begin(), end, group.end(), less);
-        for (auto it = group.begin(); it != end; ++it) {
-            result.push_back(*it->entry);
-        }
+        group.resize(end - group.begin());
     };
-    keepBest(matches);
-    keepBest(longerMatches);
+    for (size_t i = 0; i < staticMatches.size(); ++i) {
+        auto &base = staticMatches[i];
+        auto &learned = learnedMatches[i];
+        keepBest(base);
+        if (!learned.empty()) {
+            // A positive count only improves rank. Merge every learned match
+            // with the static top results to retain learned low-weight words.
+            for (const auto &match : base) {
+                if (!learnedEntries.contains(match.entry)) {
+                    learned.push_back(match);
+                }
+            }
+            keepBest(learned);
+        }
+        for (const auto &match : learned.empty() ? base : learned) {
+            result.push_back(*match.entry);
+        }
+    }
     return result;
 }
 

@@ -1530,6 +1530,45 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
     const auto englishFrequency = [&](std::string_view word) {
         return sensitive ? 0 : history.rawUnigramFrequency({word, ""});
     };
+    const auto englishFrequencies = [&](const std::vector<std::string> &letters,
+                                        const auto &uppercaseAt) {
+        EnglishPredictor::LearnedFrequencies frequencies;
+        if (sensitive) {
+            return frequencies;
+        }
+        const auto displayLetter = [&](char letter, size_t index) {
+            return uppercaseAt(index) ? charutils::toupper(letter)
+                                      : charutils::tolower(letter);
+        };
+        // Follow the fixed prefix in the history trie. A grouped key may
+        // branch, so use the predictor to filter any remaining alternatives.
+        std::string prefix(1, '\0');
+        const auto end =
+            letters.end() - EnglishPredictor::hasTrailingWildcard(letters);
+        for (auto group = letters.begin() + 1;
+             group != end && group->size() == 1; ++group) {
+            prefix.push_back(displayLetter(group->front(), prefix.size()));
+        }
+        for (const char initial : letters.front()) {
+            prefix.front() = displayLetter(initial, 0);
+            for (const auto &[word, frequency] :
+                 history.rawUnigramFrequencies(prefix)) {
+                std::string lower = word;
+                bool sameCase = true;
+                for (size_t i = 0; i < word.size(); ++i) {
+                    if (word[i] != displayLetter(word[i], i)) {
+                        sameCase = false;
+                        break;
+                    }
+                    lower[i] = charutils::tolower(word[i]);
+                }
+                if (sameCase) {
+                    frequencies.try_emplace(std::move(lower), frequency);
+                }
+            }
+        }
+        return frequencies;
+    };
     const auto rankEnglishHints = [&](std::vector<std::string> &words,
                                       size_t maxFirstPageLength) {
         std::ranges::stable_sort(words, {}, [&](const std::string &word) {
@@ -1614,31 +1653,24 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
             };
             std::vector<std::string> englishWords;
             if (!state->englishGroups_.empty()) {
-                const bool hasUpper =
-                    std::ranges::any_of(input, charutils::isupper);
                 const bool allUpper =
                     std::ranges::count_if(input, charutils::isupper) > 1 &&
                     std::ranges::none_of(input, charutils::islower);
+                const auto uppercaseAt = [&](size_t index) {
+                    return allUpper || (index < input.size() &&
+                                        charutils::isupper(input[index]));
+                };
                 const auto displayWord = [&](std::string word) {
                     for (size_t i = 0; i < word.size(); ++i) {
-                        if (allUpper || (i < input.size() &&
-                                         charutils::isupper(input[i]))) {
+                        if (uppercaseAt(i)) {
                             word[i] = charutils::toupper(word[i]);
                         }
                     }
                     return word;
                 };
                 for (auto &match : englishPredictor().match(
-                         state->englishGroups_, 64,
-                         {},
-                         maxFirstPageLength,
-                         [&](std::string_view word) {
-                             if (hasUpper) {
-                                 return englishFrequency(
-                                     displayWord(std::string(word)));
-                             }
-                             return englishFrequency(word);
-                         },
+                         state->englishGroups_, 64, {}, maxFirstPageLength,
+                         englishFrequencies(state->englishGroups_, uppercaseAt),
                          !wildcard && remainingEnglishCompletions == 0)) {
                     englishWords.push_back(displayWord(std::move(match.word)));
                 }
@@ -1801,7 +1833,8 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
                         return isCommonEnglish(match.word);
                     },
                     maxEnglishLengthOnFirstPage(letters.size()),
-                    englishFrequency, letters.size() == 2);
+                    englishFrequencies(letters, [](size_t) { return false; }),
+                    letters.size() == 2);
             }
         }
         if (pinyinCandidates.empty() && !correction &&
