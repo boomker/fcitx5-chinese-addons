@@ -3,11 +3,12 @@
  */
 #ifndef FCITX_PINYIN_VIEWPORT_PUBLIC_H
 #define FCITX_PINYIN_VIEWPORT_PUBLIC_H
+#include <cstdint>
 #include <fcitx/addoninstance.h>
+#include <fcitx/candidateaction.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
 #include <vector>
-#include <cstdint>
 
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportPolicyEnabled,
                              bool(fcitx::InputContext *));
@@ -19,6 +20,9 @@ FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateIsPreferredFallback,
                              bool(const fcitx::CandidateWord *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshCandidatePreedit,
                              void(fcitx::InputContext *));
+FCITX_ADDON_DECLARE_FUNCTION(
+    PinyinEngine, preeditSyllableActions,
+    std::vector<fcitx::CandidateAction>(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(
     PinyinEngine, setCandidateViewport,
     bool(fcitx::InputContext *, int,

@@ -20,6 +20,7 @@
 #include <fcitx/inputcontext.h>
 #include <fcitx/text.h>
 #include <libime/core/lattice.h>
+#include <libime/pinyin/pinyincontext.h>
 #include <libime/pinyin/pinyinencoder.h>
 #include <memory>
 #include <optional>
@@ -342,6 +343,8 @@ public:
     std::span<const CandidateAction> tabActions() override;
 
     void triggerTabAction(int id) override;
+    std::vector<CandidateAction> preeditSyllableActions(
+        const std::vector<libime::PinyinPreeditSyllable> &syllables);
     bool inStrokeFilterMode() const { return strokeFilterMode_; }
     bool hasFilter() const { return checked() || !strokeBuffer_.empty(); }
     const std::string &strokeBuffer() const {
@@ -368,6 +371,8 @@ private:
     std::optional<int> idToActionIndex(int id) const;
 
     void buildTabActions();
+    std::vector<libime::PinyinSyllable> shuangpinSyllables(size_t from,
+                                                       size_t &to) const;
 
     enum ActionId {
         SINGLE_ACTION = -1,
@@ -396,6 +401,13 @@ private:
     size_t syllableFrom_ = 0;
     size_t syllableTo_ = 0;
     std::vector<libime::PinyinSyllable> syllableActions_;
+    struct PreeditSyllableAction {
+        size_t from;
+        size_t to;
+        libime::PinyinSyllable syllable;
+    };
+    static constexpr int PREEDIT_SYLLABLE_ACTION_BASE = 0x10000;
+    std::vector<PreeditSyllableAction> preeditSyllableActions_;
 };
 
 } // namespace fcitx

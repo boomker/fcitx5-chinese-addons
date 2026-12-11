@@ -559,6 +559,9 @@ public:
     void updatePredict(InputContext *inputContext);
 
     void updateUI(InputContext *inputContext);
+    std::vector<CandidateAction>
+    preeditSyllableActions(InputContext *inputContext) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, preeditSyllableActions);
     void refreshCandidatePreedit(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, refreshCandidatePreedit);
     void updateFilter(InputContext *inputContext);
@@ -660,8 +663,9 @@ private:
     std::string preeditCommitString(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext,
                                     bool withSeparator) const;
-    std::pair<std::string, size_t>
-    preeditWithCursor(InputContext *inputContext, bool forCommit = false) const;
+    std::pair<std::string, size_t> preeditWithCursor(
+        InputContext *inputContext, bool forCommit = false,
+        std::vector<libime::PinyinPreeditSyllable> *syllables = nullptr) const;
     void setGroupedInput(InputContext *inputContext, bool grouped,
                          const std::vector<std::string> *groups = nullptr);
 

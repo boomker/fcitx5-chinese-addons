@@ -7,6 +7,7 @@
 #include "testdir.h"
 #include "testfrontend_public.h"
 #include "../im/pinyin/standardhanzi.h"
+#include "../im/pinyin/pinyin.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -33,8 +34,10 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <initializer_list>
+#include <libime/pinyin/shuangpinprofile.h>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1133,6 +1136,149 @@ void testCustomGroupedShuangpinSyllableActions(Instance *instance) {
     });
 }
 
+void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "custom-raw-code-is-not-full-pinyin");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        auto *state = ic->propertyAs<PinyinState>("pinyinState");
+        auto *ime = state->context_.ime();
+        const auto previousProfile = ime->shuangpinProfile();
+        std::istringstream scheme("ba=ni\nni=mi\n");
+        ime->setShuangpinProfile(
+            std::make_shared<libime::ShuangpinProfile>(scheme));
+        std::vector<std::string> groups;
+        for (char letter = 'a'; letter <= 'z'; ++letter) {
+            if (letter != 'm') {
+                groups.push_back(letter == 'n' ? "nm" : std::string(1, letter));
+            }
+        }
+        configureCustomGroups(frontend, ic, groups);
+        auto *dict = ime->dict();
+        const auto previousCost =
+            dict->lookupWord(libime::PinyinDictionary::UserDict, "ba", "把");
+        // Bind the displayed source spelling to ba independent of model data.
+        dict->addWord(libime::PinyinDictionary::UserDict, "ba", "把", 100.0f);
+        sendCustomGroupedInput(frontend, ic, groups, "ni");
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "ni");
+        auto *addon = instance->addonManager().addon("pinyin");
+        const auto actions =
+            addon->call<IPinyinEngine::preeditSyllableActions>(ic);
+        const auto alternative = std::ranges::find_if(
+            actions, [](const auto &a) { return a.text() == "ni"; });
+        FCITX_ASSERT(alternative != actions.end());
+        const auto equivalent = std::ranges::find_if(
+            actions, [](const auto &a) { return a.text() == "ba"; });
+        FCITX_ASSERT(equivalent != actions.end());
+        const auto equivalentId = equivalent->id();
+        ic->inputPanel().candidateList()->toTabbed()->triggerTabAction(
+            equivalentId);
+        FCITX_ASSERT(state->context_.syllableSelected(0, 2));
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"), false);
+        FCITX_ASSERT(!state->context_.syllableSelected(0, 2));
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "ni");
+        const auto restoredActions =
+            addon->call<IPinyinEngine::preeditSyllableActions>(ic);
+        const auto restoredAlternative = std::ranges::find_if(
+            restoredActions, [](const auto &a) { return a.text() == "ni"; });
+        FCITX_ASSERT(restoredAlternative != restoredActions.end());
+        ic->inputPanel().candidateList()->toTabbed()->triggerTabAction(
+            restoredAlternative->id());
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "mi");
+        ic->reset();
+        if (previousCost) {
+            dict->addWord(libime::PinyinDictionary::UserDict, "ba", "把",
+                          *previousCost);
+        } else {
+            dict->removeWord(libime::PinyinDictionary::UserDict, "ba", "把");
+        }
+        ime->setShuangpinProfile(previousProfile);
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+    });
+}
+
+void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "shuangpin-abbreviated-preedit-boundaries");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        auto *state = ic->propertyAs<PinyinState>("pinyinState");
+        auto *dict = state->context_.ime()->dict();
+        const auto previousCost = dict->lookupWord(
+            libime::PinyinDictionary::UserDict, "bu'dui", "不对");
+        // Force the decoder to show two initials independently of model data.
+        dict->addWord(libime::PinyinDictionary::UserDict, "bu'dui", "不对",
+                      100.0f);
+        auto *addon = instance->addonManager().addon("pinyin");
+        for (const bool fullPinyin : {false, true}) {
+            RawConfig config;
+            config.setValueByPath("PartialSpLength", "2");
+            config.setValueByPath("Fuzzy/Correction", "None");
+            config.setValueByPath("PinyinInPreedit",
+                                  fullPinyin ? "True" : "False");
+            instance->inputMethodEngine(ic)->setConfigForInputMethod(
+                *instance->inputMethodEntry(ic), config);
+            ic->reset();
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("d"), false);
+            FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "b d");
+            const auto actions =
+                addon->call<IPinyinEngine::preeditSyllableActions>(ic);
+            const auto bai = std::ranges::find_if(
+                actions, [](const auto &action) { return action.text() == "bai"; });
+            FCITX_ASSERT(bai != actions.end());
+            FCITX_ASSERT(!bai->isCheckable());
+            ic->inputPanel().candidateList()->toTabbed()->triggerTabAction(
+                bai->id());
+            FCITX_ASSERT(state->context_.syllableSelected(0, 2));
+            FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() ==
+                         (fullPinyin ? "bai" : "bd"));
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"),
+                                                    false);
+            FCITX_ASSERT(!state->context_.syllableSelected(0, 2));
+            FCITX_ASSERT(state->context_.userInput() == "bd");
+            FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "b d");
+        }
+
+        RawConfig complete;
+        complete.setValueByPath("PartialSpLength", "0");
+        complete.setValueByPath("PinyinInPreedit", "False");
+        instance->inputMethodEngine(ic)->setConfigForInputMethod(
+            *instance->inputMethodEntry(ic), complete);
+        ic->reset();
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("d"), false);
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "bd");
+        const auto actions =
+            addon->call<IPinyinEngine::preeditSyllableActions>(ic);
+        const auto bai = std::ranges::find_if(
+            actions, [](const auto &action) { return action.text() == "bai"; });
+        FCITX_ASSERT(bai != actions.end());
+        ic->inputPanel().candidateList()->toTabbed()->triggerTabAction(
+            bai->id());
+        FCITX_ASSERT(state->context_.syllableSelected(0, 2));
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"), false);
+        FCITX_ASSERT(!state->context_.syllableSelected(0, 2));
+        FCITX_ASSERT(state->context_.userInput() == "bd");
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "bd");
+        ic->reset();
+        if (previousCost) {
+            dict->addWord(libime::PinyinDictionary::UserDict, "bu'dui",
+                          "不对", *previousCost);
+        } else {
+            dict->removeWord(libime::PinyinDictionary::UserDict, "bu'dui",
+                             "不对");
+        }
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+    });
+}
+
 void testCustomGroupedShuangpinSemicolonAndIsolation(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
         auto *frontend = instance->addonManager().addon("testfrontend");
@@ -2098,6 +2244,8 @@ int main(int argc, char **testArgs) {
         testCustomGroupedShuangpinLayouts(&instance);
         testCustomGroupedShuangpinAtomicConfig(&instance);
         testCustomGroupedShuangpinSyllableActions(&instance);
+        testCustomShuangpinRawCodeIsNotFullPinyin(&instance);
+        testShuangpinAbbreviatedPreeditIsNotACompleteCode(&instance);
         testCustomGroupedShuangpinSemicolonAndIsolation(&instance);
         instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
         instance.exec();
@@ -2124,6 +2272,8 @@ int main(int argc, char **testArgs) {
     testCustomGroupedShuangpinLayouts(&instance);
     testCustomGroupedShuangpinAtomicConfig(&instance);
     testCustomGroupedShuangpinSyllableActions(&instance);
+    testCustomShuangpinRawCodeIsNotFullPinyin(&instance);
+    testShuangpinAbbreviatedPreeditIsNotACompleteCode(&instance);
     testCustomGroupedShuangpinSemicolonAndIsolation(&instance);
     testTwoKeyShuangpinBalance(&instance);
     testForget(&instance);

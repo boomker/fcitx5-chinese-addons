@@ -908,9 +908,12 @@ std::string PinyinEngine::preeditCommitString(InputContext *inputContext,
     return text;
 }
 
-std::pair<std::string, size_t>
-PinyinEngine::preeditWithCursor(InputContext *inputContext,
-                                bool forCommit) const {
+std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
+    InputContext *inputContext, bool forCommit,
+    std::vector<libime::PinyinPreeditSyllable> *shownSyllables) const {
+    if (shownSyllables) {
+        shownSyllables->clear();
+    }
     const auto *state = inputContext->propertyFor(&factory_);
     const auto &context = state->context_;
     if (!state->literalInput_.empty()) {
@@ -928,7 +931,8 @@ PinyinEngine::preeditWithCursor(InputContext *inputContext,
                 prefix.size() + context.cursor() - context.selectedLength()};
         }
         if (!state->groupedInput_) {
-            return context.preeditWithCursor();
+            return context.preeditWithCursor(context.ime()->preeditMode(),
+                                             shownSyllables);
         }
     }
     const auto input = std::string_view(context.userInput());
@@ -1100,6 +1104,9 @@ PinyinEngine::preeditWithCursor(InputContext *inputContext,
                                                  semicolon, false);
         }
         const bool isSyllable = input[from] != '\'';
+        if (shownSyllables && isSyllable) {
+            shownSyllables->push_back({from, to, shown});
+        }
         if (previousSyllable && isSyllable) {
             text += ' ';
         }
@@ -1228,6 +1235,30 @@ void PinyinEngine::updatePreedit(InputContext *inputContext) const {
     auto [clientPreedit, preedit] = this->preedit(inputContext);
     inputPanel.setClientPreedit(clientPreedit);
     inputPanel.setPreedit(preedit);
+}
+
+std::vector<CandidateAction>
+PinyinEngine::preeditSyllableActions(InputContext *inputContext) const {
+    if (!inputContext) {
+        return {};
+    }
+    const auto *entry = instance_->inputMethodEntry(inputContext);
+    if (!entry || entry->addon() != "pinyin") {
+        return {};
+    }
+    const auto *state = inputContext->propertyFor(&factory_);
+    const auto &context = state->context_;
+    if (context.cursor() != context.size() ||
+        !state->literalInput_.empty() || state->englishInput_) {
+        return {};
+    }
+    auto *tabbed = currentPinyinTabbed(inputContext);
+    if (!tabbed || tabbed->inStrokeFilterMode()) {
+        return {};
+    }
+    std::vector<libime::PinyinPreeditSyllable> syllables;
+    preeditWithCursor(inputContext, false, &syllables);
+    return tabbed->preeditSyllableActions(syllables);
 }
 
 void PinyinEngine::refreshCandidatePreedit(InputContext *inputContext) const {
@@ -4565,8 +4596,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
     } else if (!buffer.empty()) {
         // key to handle when it is not empty.
         if (event.key().check(FcitxKey_BackSpace)) {
-            if (!literalInput && state->context_.useShuangpin() &&
-                state->context_.cancelSyllable()) {
+            if (!literalInput && state->context_.cancelSyllable()) {
                 // Undo the latest syllable confirmation before deleting keys.
             } else if (*config_.useBackSpaceToUnselect &&
                        selectedLength) {

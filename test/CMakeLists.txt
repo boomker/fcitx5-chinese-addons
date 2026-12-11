@@ -36,7 +36,7 @@ add_test(NAME testchttrans COMMAND testchttrans)
 
 add_subdirectory(addon)
 add_executable(testpinyin testpinyin.cpp)
-target_link_libraries(testpinyin Fcitx5::Core Fcitx5::Module::TestFrontend)
+target_link_libraries(testpinyin Fcitx5::Core Fcitx5::Module::TestFrontend LibIME::Pinyin)
 add_dependencies(testpinyin pinyin pinyinhelper punctuation copy-addon copy-im)
 if(TARGET chaizi-dict)
     add_dependencies(testpinyin chaizi-dict)

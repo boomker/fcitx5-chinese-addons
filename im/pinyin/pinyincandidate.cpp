@@ -599,6 +599,199 @@ std::span<const CandidateAction> PinyinTabbedCandidateList::tabActions() {
     return *actions_;
 }
 
+std::vector<libime::PinyinSyllable>
+PinyinTabbedCandidateList::shuangpinSyllables(size_t from, size_t &to) const {
+    const auto &context = inputContext_->propertyFor(&engine_->factory())->context_;
+    const auto input = std::string_view(context.userInput());
+    to = from;
+    while (to < input.size() && to < from + 2 && input[to] != '\'') {
+        // A pending pair must not consume a previously confirmed tail.
+        if (to > from && (context.syllableSelected(to, to + 1) ||
+                          context.syllableSelected(to, to + 2))) {
+            break;
+        }
+        ++to;
+    }
+    const auto flags = context.fuzzyFlags();
+    auto matches = libime::PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
+        input.substr(from, to - from), *context.shuangpinProfile(),
+        flags.unset(libime::PinyinFuzzyFlag::Correction));
+    const auto hasSyllable = [](const auto &matches) {
+        return std::ranges::any_of(matches, [](const auto &match) {
+            return match.first != libime::PinyinInitial::Invalid &&
+                   !match.second.empty();
+        });
+    };
+    if (!hasSyllable(matches) &&
+        flags.test(libime::PinyinFuzzyFlag::Correction)) {
+        matches = libime::PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
+            input.substr(from, to - from), *context.shuangpinProfile(), flags);
+    }
+    if (to - from == 2 && !hasSyllable(matches)) {
+        // Match the parser's single-key fallback for an invalid pair.
+        to = from + 1;
+        matches = libime::PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
+            input.substr(from, 1), *context.shuangpinProfile(), flags);
+    }
+    std::vector<libime::PinyinSyllable> choices;
+    for (const auto &[initial, finals] : matches) {
+        if (initial == libime::PinyinInitial::Invalid) {
+            continue;
+        }
+        for (const auto &[final, fuzzy] : finals) {
+            choices.emplace_back(initial, final);
+        }
+    }
+    return choices;
+}
+
+std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
+    const std::vector<libime::PinyinPreeditSyllable> &syllables) {
+    preeditSyllableActions_.clear();
+    if (inStrokeFilterMode() || syllables.empty()) {
+        return {};
+    }
+    if (!actions_) {
+        buildTabActions();
+    }
+    auto *state = inputContext_->propertyFor(&engine_->factory());
+    auto &context = state->context_;
+    std::vector<CandidateAction> actions;
+    std::unordered_set<std::string> labels;
+    const auto append = [&](size_t from, size_t to, const auto &choices) {
+        if (from >= to || to > context.size() ||
+            context.syllableSelected(from, to)) {
+            return;
+        }
+        for (const auto &syllable : choices) {
+            const auto label =
+                libime::PinyinEncoder::initialFinalToPinyinString(
+                    syllable.initial(), syllable.final());
+            if (label.empty()) {
+                continue;
+            }
+            // Within a group, a shared label confirms its earliest range.
+            if (!labels.insert(label).second) {
+                continue;
+            }
+            const auto id = PREEDIT_SYLLABLE_ACTION_BASE +
+                            static_cast<int>(preeditSyllableActions_.size());
+            preeditSyllableActions_.push_back({from, to, syllable});
+            CandidateAction action;
+            action.setId(id);
+            action.setText(label);
+            actions.push_back(std::move(action));
+        }
+    };
+    using Range = std::pair<size_t, size_t>;
+    std::map<Range, std::vector<libime::PinyinSyllable>> groups;
+    const auto pending = context.nextSyllableOffset();
+    auto input = std::string_view(context.userInput());
+    auto tailEnd = input.size();
+    while (tailEnd > pending && input[tailEnd - 1] == '\'') {
+        --tailEnd;
+    }
+    if (context.useShuangpin()) {
+        // Use the same pair boundaries and correction fallback as the expanded
+        // panel, even when the best sentence displays two abbreviated initials.
+        for (auto from = pending; from < input.size();) {
+            if (input[from] == '\'') {
+                ++from;
+                continue;
+            }
+            if (context.syllableSelected(from, from + 1)) {
+                ++from;
+                continue;
+            }
+            if (context.syllableSelected(from, from + 2)) {
+                from += 2;
+                continue;
+            }
+            size_t to;
+            auto choices = shuangpinSyllables(from, to);
+            groups.emplace(Range{from, to}, std::move(choices));
+            from = to;
+        }
+    } else if (candidateList_) {
+        PinyinCache cache;
+        for (size_t i = 0; i < candidateList_->originSize(); ++i) {
+            const auto *candidate = dynamic_cast<const PinyinCandidateWord *>(
+                &candidateList_->originCandidate(i));
+            if (!candidate || !candidate->isPinyinCandidate() ||
+                candidate->candidateIndex() < 0 ||
+                static_cast<size_t>(candidate->candidateIndex()) >=
+                    context.candidatesToCursor().size()) {
+                continue;
+            }
+            const auto &result =
+                context.candidatesToCursor()[candidate->candidateIndex()];
+            for (const auto *node : result.sentence()) {
+                const auto encoded = std::string_view(
+                    node->as<libime::PinyinLatticeNode>().encodedPinyin());
+                const auto &path = node->path();
+                size_t syllableIndex = 0;
+                for (size_t j = 1; j < path.size(); ++j) {
+                    auto from = context.selectedLength() + path[j - 1]->index();
+                    auto to = context.selectedLength() + path[j]->index();
+                    if (to > input.size()) {
+                        continue;
+                    }
+                    while (from < to && input[from] == '\'') {
+                        ++from;
+                    }
+                    while (to > from && input[to - 1] == '\'') {
+                        --to;
+                    }
+                    if (from == to) {
+                        continue;
+                    }
+                    if (syllableIndex * 2 + 2 <= encoded.size() &&
+                        from >= pending) {
+                        if (const auto syllable = bestMatchPinyin(
+                                input.substr(from, to - from),
+                                encoded.substr(syllableIndex * 2, 2), context,
+                                cache)) {
+                            groups[{from, to}].push_back(*syllable);
+                        }
+                    }
+                    ++syllableIndex;
+                }
+            }
+        }
+    }
+    std::optional<size_t> head;
+    // Skip prefixes with no available actions and expose the first position
+    // that can still be explicitly confirmed, including alternate boundaries.
+    for (const auto &[range, choices] : groups) {
+        if (head && range.first != *head) {
+            break;
+        }
+        const auto before = actions.size();
+        append(range.first, range.second, choices);
+        if (actions.size() != before) {
+            head = range.first;
+        }
+    }
+    const auto headSize = actions.size();
+    // Short preedits share identical endpoint alternatives. Longer preedits
+    // retain a separate action for each end, using the displayed segmentation.
+    if (syllables.size() >= 3) {
+        labels.clear();
+    }
+    for (const auto &[range, choices] : groups) {
+        if (range.second == tailEnd && (!head || range.first != *head)) {
+            append(range.first, range.second, choices);
+        }
+    }
+    if (headSize && actions.size() > headSize) {
+        CandidateAction separator;
+        separator.setId(SEPARATOR_ACTION);
+        separator.setSeparator(true);
+        actions.insert(actions.begin() + headSize, std::move(separator));
+    }
+    return actions;
+}
+
 void PinyinTabbedCandidateList::buildTabActions() {
     if (actions_) {
         return;
@@ -624,56 +817,20 @@ void PinyinTabbedCandidateList::buildTabActions() {
 
     if (context.useShuangpin()) {
         syllableFrom_ = context.nextSyllableOffset();
-        syllableTo_ = syllableFrom_;
-        while (syllableTo_ < fullInput.size() &&
-               syllableTo_ < syllableFrom_ + 2 &&
-               fullInput[syllableTo_] != '\'') {
-            ++syllableTo_;
-        }
-        auto flags = context.fuzzyFlags();
-        auto matches =
-            libime::PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
-                fullInput.substr(syllableFrom_, syllableTo_ - syllableFrom_),
-                *context.shuangpinProfile(),
-                flags.unset(libime::PinyinFuzzyFlag::Correction));
-        const auto hasSyllable = [](const auto &matches) {
-            return std::ranges::any_of(matches, [](const auto &match) {
-                return match.first != libime::PinyinInitial::Invalid &&
-                       !match.second.empty();
-            });
-        };
-        if (!hasSyllable(matches) &&
-            flags.test(libime::PinyinFuzzyFlag::Correction)) {
-            // Ordinary pairs should not be crowded by their typo variants.
-            matches = libime::PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
-                fullInput.substr(syllableFrom_, syllableTo_ - syllableFrom_),
-                *context.shuangpinProfile(), flags);
-        }
-        if (syllableTo_ - syllableFrom_ == 2 && !hasSyllable(matches)) {
-            // Match the parser's single-key fallback for an invalid pair.
-            syllableTo_ = syllableFrom_ + 1;
-            matches = libime::PinyinEncoder::shuangpinToSyllablesWithFuzzyFlags(
-                fullInput.substr(syllableFrom_, 1), *context.shuangpinProfile(),
-                context.fuzzyFlags());
-        }
+        const auto choices = shuangpinSyllables(syllableFrom_, syllableTo_);
         std::unordered_set<std::string> labels;
-        for (const auto &[initial, finals] : matches) {
-            if (initial == libime::PinyinInitial::Invalid) {
+        for (const auto &syllable : choices) {
+            auto label = libime::PinyinEncoder::initialFinalToPinyinString(
+                syllable.initial(), syllable.final());
+            if (label.empty() || !labels.insert(label).second) {
                 continue;
             }
-            for (const auto &[final, flags] : finals) {
-                auto label = libime::PinyinEncoder::initialFinalToPinyinString(
-                    initial, final);
-                if (label.empty() || !labels.insert(label).second) {
-                    continue;
-                }
-                CandidateAction action;
-                action.setId(actions.size());
-                action.setText(std::move(label));
-                actions.push_back(std::move(action));
-                syllableActions_.emplace_back(initial, final);
-                actionIdToCandidates_.emplace_back();
-            }
+            CandidateAction action;
+            action.setId(actions.size());
+            action.setText(std::move(label));
+            actions.push_back(std::move(action));
+            syllableActions_.push_back(syllable);
+            actionIdToCandidates_.emplace_back();
         }
     } else {
         for (size_t i = 0; i < candidateList_->originSize(); i++) {
@@ -853,6 +1010,18 @@ void PinyinTabbedCandidateList::triggerMainAction(int id) {
         return;
     }
     auto *state = inputContext_->propertyFor(&engine_->factory());
+    if (id >= PREEDIT_SYLLABLE_ACTION_BASE) {
+        const auto index =
+            static_cast<size_t>(id - PREEDIT_SYLLABLE_ACTION_BASE);
+        if (index < preeditSyllableActions_.size()) {
+            const auto action = preeditSyllableActions_[index];
+            if (state->context_.selectSyllable(action.from, action.to,
+                                               action.syllable)) {
+                engine_->updateUI(inputContext_);
+            }
+        }
+        return;
+    }
     if (state->context_.useShuangpin() && id >= 0) {
         if (static_cast<size_t>(id) < syllableActions_.size() &&
             state->context_.selectSyllable(syllableFrom_, syllableTo_,
