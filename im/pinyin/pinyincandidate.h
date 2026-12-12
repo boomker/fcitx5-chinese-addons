@@ -189,6 +189,11 @@ public:
         return foldedSymbols_;
     }
     void setFoldedSymbols(std::vector<std::string> symbols);
+    bool isDeferredFromFirstPage() const { return deferredFromFirstPage_; }
+    void setDeferredFromFirstPage(bool deferred) {
+        deferredFromFirstPage_ = deferred;
+        setDeferredFallback(deferred);
+    }
     std::unique_ptr<SymbolCandidateWord> cloneSymbol(std::string symbol) const;
     // Identify the original text when this symbol is moved to a later page.
     void setSourceComment(std::string_view source);
@@ -202,6 +207,7 @@ private:
     PinyinEngine *engine_;
     std::string symbol_;
     std::vector<std::string> foldedSymbols_;
+    bool deferredFromFirstPage_ = false;
     size_t candidateSegmentLength_ = 0;
     const bool isFull_ = false;
     std::string encodedPinyin_;

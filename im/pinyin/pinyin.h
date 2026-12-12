@@ -505,6 +505,8 @@ public:
     int keyReleased_ = -1;
     // Runtime viewport capacity, never written to the input-method config.
     int candidateViewportPageSize_ = 0;
+    // A stable quota budget for one input and viewport geometry.
+    int candidateQuotaPageSize_ = 0;
     int keyReleasedIndex_ = -2;
     uint64_t lastKeyPressedTime_ = 0;
 };
@@ -558,7 +560,7 @@ public:
     void initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);
 
-    void updateUI(InputContext *inputContext);
+    void updateUI(InputContext *inputContext, bool preserveCandidateQuota = false);
     std::vector<CandidateAction>
     preeditSyllableActions(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, preeditSyllableActions);

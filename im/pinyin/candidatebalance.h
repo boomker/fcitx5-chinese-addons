@@ -45,6 +45,12 @@ struct CandidateInfo {
     // Whether a foldable run of symbols such as emoji follows this one.
     bool hasSymbol = false;
     bool bestAbbreviation = false;
+    // Number of symbols attached to this candidate, including choices folded
+    // behind a visible symbol head.
+    size_t symbolCount = 0;
+    // Common English candidates deferred by length or rank cannot use the
+    // homepage's shared word allowance.
+    bool englishFirstPageEligible = true;
 };
 
 struct CandidatePlacement {
@@ -87,11 +93,10 @@ struct TwoKeyBalanceLimits {
 // syllable, but abbreviation matching also reads them as the initials of a two
 // character word, which buries the characters of the syllable.
 //
-// The front page is filled in engine order with at most frontPhrases words. A
-// word beyond that is held back, together with the corrections and one-key
-// matches ranked below it, so that only the characters of the syllable
-// overtake it. If those run out before the page is full, the keys can only
-// abbreviate a word, and the held back words take the room that is left.
+// When exact syllable characters can fill the page alongside one Chinese word
+// and one English word (when available), they take priority over extra Chinese
+// abbreviation words and symbol entries. If the characters run out, held-back
+// words take the room that is left.
 //
 // Behind the front page come the remaining characters of the syllable, then
 // the remaining words, then the rare English words, and finally everything

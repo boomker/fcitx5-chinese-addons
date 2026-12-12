@@ -293,9 +293,11 @@ void SymbolCandidateWord::setFoldedSymbols(std::vector<std::string> symbols) {
 
 std::unique_ptr<SymbolCandidateWord>
 SymbolCandidateWord::cloneSymbol(std::string symbol) const {
-    return std::make_unique<SymbolCandidateWord>(
+    auto copy = std::make_unique<SymbolCandidateWord>(
         engine_, std::move(symbol), encodedPinyin_, candidateSegmentLength_,
         isFull_, pinyinCandidateIndex_, sourceCandidate());
+    copy->setDeferredFromFirstPage(deferredFromFirstPage_);
+    return copy;
 }
 
 void SymbolCandidateWord::setSourceComment(std::string_view source) {

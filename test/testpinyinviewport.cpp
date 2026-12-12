@@ -333,6 +333,70 @@ int main() {
         }
         verifyPolicy(ic, 3);
 
+        // Recompute two-key quotas from the current measured capacity. A
+        // changed ordering rejects the old identities before the next probe.
+        configure();
+        RawConfig twoKeyConfig;
+        instance.inputMethodEngine(ic)->getConfigForInputMethod(
+            *instance.inputMethodEntry(ic))->save(twoKeyConfig);
+        twoKeyConfig.setValueByPath("PageSize", "7");
+        twoKeyConfig.setValueByPath("FoldSymbolCandidates", "False");
+        twoKeyConfig.setValueByPath("SpellEnabled", "False");
+        instance.inputMethodEngine(ic)->setConfigForInputMethod(
+            *instance.inputMethodEntry(ic), twoKeyConfig);
+        type("bh");
+        int quotaBudget = 7;
+        for (const int capacity : {7, 5, 6, 5, 7, 5}) {
+            const auto oldList = ic->inputPanel().candidateList();
+            auto proposed = roots(ic);
+            proposed.resize(std::min(proposed.size(), static_cast<size_t>(capacity)));
+            const bool accepted = pinyin->call<IPinyinEngine::setCandidateViewport>(
+                ic, capacity, proposed, nullptr, false);
+            FCITX_ASSERT(accepted == (capacity >= quotaBudget));
+            quotaBudget = std::min(quotaBudget, capacity);
+            if (!accepted) {
+                FCITX_ASSERT(ic->inputPanel().candidateList() != oldList);
+            }
+            list = ic->inputPanel().candidateList();
+            if (capacity == 5) {
+                FCITX_ASSERT(list->size() == 5);
+                size_t singles = 0;
+                for (int index = 0; index < list->size(); ++index) {
+                    const auto &word = list->candidate(index);
+                    FCITX_ASSERT(!word.sourceCandidate());
+                    singles += utf8::length(word.text().toString()) == 1 &&
+                               !word.isFallback() && !word.isDeferredFallback();
+                }
+                FCITX_ASSERT(singles == 4);
+            }
+            std::vector<const CandidateWord *> current;
+            for (int index = 0; index < list->size(); ++index)
+                current.push_back(&list->candidate(index));
+            FCITX_ASSERT(pinyin->call<IPinyinEngine::setCandidateViewport>(
+                ic, capacity, current, nullptr, false));
+            verifyPolicy(ic, capacity);
+        }
+        const CandidateWord *deferredSymbol = nullptr;
+        list = ic->inputPanel().candidateList();
+        for (int index = 0; index < list->toBulk()->totalSize(); ++index) {
+            const auto *word = &list->toBulk()->candidateFromAll(index);
+            if (word->sourceCandidate()) {
+                FCITX_ASSERT(word->isDeferredFallback());
+                deferredSymbol = word;
+            }
+        }
+        FCITX_ASSERT(deferredSymbol);
+        prefix = {deferredSymbol->sourceCandidate(), deferredSymbol};
+        FCITX_ASSERT(!pinyin->call<IPinyinEngine::setCandidateViewport>(
+            ic, 5, prefix, deferredSymbol->sourceCandidate(), false));
+        // Returning to automatic pages starts a new budget for a new geometry.
+        FCITX_ASSERT(!pinyin->call<IPinyinEngine::setCandidateViewport>(
+            ic, 0, std::vector<const CandidateWord *>{}, nullptr, true));
+        FCITX_ASSERT(ic->inputPanel().candidateList() != list);
+        FCITX_ASSERT(pinyin->call<IPinyinEngine::setCandidateViewport>(
+            ic, 0, std::vector<const CandidateWord *>{}, nullptr, true));
+        verifyPolicy(ic, 7);
+
         // With symbols disabled, abbreviation paging still maps sparse native
         // indices; promoting a page hint must never mutate the bulk order.
         ic->reset();

@@ -161,16 +161,22 @@ public:
 
     // Only the first run of symbols may use a front-page slot. Other runs
     // wait until after the front page, without being folded into that run.
-    CandidatePlacement place(size_t index, const CandidateInfo &candidate) {
-        used_ += 1 + candidate.attachedCount;
-        const bool symbolOnFront = candidate.hasSymbol && !full();
+    CandidatePlacement place(size_t index, const CandidateInfo &candidate,
+                             bool deferSymbols = false) {
+        const auto deferredSymbolCount =
+            deferSymbols && !candidate.hasSymbol
+                ? std::min(candidate.symbolCount, candidate.attachedCount)
+                : 0;
+        used_ += 1 + candidate.attachedCount - deferredSymbolCount;
+        const bool symbolOnFront =
+            candidate.hasSymbol && !deferSymbols && !full();
         const bool foldSymbols = symbolOnFront && !hasSymbol_;
-        const bool deferSymbols = symbolOnFront && hasSymbol_;
+        const bool deferOtherSymbols = symbolOnFront && hasSymbol_;
         if (foldSymbols) {
             used_++;
             hasSymbol_ = true;
         }
-        return {index, foldSymbols, deferSymbols};
+        return {index, foldSymbols, deferSymbols || deferOtherSymbols};
     }
 
 private:
@@ -220,6 +226,61 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
     std::array<std::vector<size_t>, RestGroupCount> rest;
 
     FrontPage front(limits.frontSize);
+    const auto exactSingles = static_cast<size_t>(std::ranges::count(
+        candidates, CandidateKind::Single, &CandidateInfo::kind));
+    const bool hasEnglishCandidate = std::ranges::any_of(
+        candidates, [](const CandidateInfo &candidate) {
+            return candidate.kind == CandidateKind::CommonEnglish &&
+                   candidate.englishFirstPageEligible;
+        });
+    const auto pinnedPhrases = static_cast<size_t>(std::ranges::count(
+        candidates, CandidateKind::PinnedPhrase, &CandidateInfo::kind));
+    const bool hasChineseWord = std::ranges::any_of(
+        candidates, [](const CandidateInfo &candidate) {
+            return candidate.kind != CandidateKind::CommonEnglish &&
+                   (isWord(candidate.kind) || candidate.bestAbbreviation);
+        });
+    const size_t primaryChineseWords =
+        std::max(pinnedPhrases, hasChineseWord ? size_t{1} : size_t{0});
+    const size_t primaryWords =
+        primaryChineseWords + (hasEnglishCandidate ? 1 : 0);
+    size_t primaryAttachedCount = 0;
+    bool hasPrimaryChinese = false;
+    bool hasPrimaryEnglish = false;
+    for (const auto &candidate : candidates) {
+        const bool primaryChinese =
+            candidate.kind == CandidateKind::PinnedPhrase ||
+            (!pinnedPhrases && !hasPrimaryChinese &&
+             candidate.kind != CandidateKind::CommonEnglish &&
+             (isWord(candidate.kind) || candidate.bestAbbreviation));
+        const bool primaryEnglish =
+            hasEnglishCandidate && !hasPrimaryEnglish &&
+            candidate.kind == CandidateKind::CommonEnglish &&
+            candidate.englishFirstPageEligible;
+        if (!primaryChinese && !primaryEnglish)
+            continue;
+        const auto symbolsAttached =
+            candidate.hasSymbol ? size_t{0} : candidate.symbolCount;
+        primaryAttachedCount +=
+            candidate.attachedCount -
+            std::min(candidate.attachedCount, symbolsAttached);
+        hasPrimaryChinese |= primaryChinese;
+        hasPrimaryEnglish |= primaryEnglish;
+    }
+    const auto exactSinglesNeeded =
+        limits.frontSize > primaryWords + primaryAttachedCount
+            ? limits.frontSize - primaryWords - primaryAttachedCount
+            : 0;
+    const bool exactSinglesFillPage =
+        limits.frontPhrases > 0 && primaryChineseWords > 0 &&
+        exactSinglesNeeded > 0 &&
+        exactSingles >= exactSinglesNeeded;
+    const auto chineseWordLimit =
+        exactSinglesFillPage
+            ? std::min(limits.frontPhrases, primaryChineseWords)
+            : limits.frontPhrases;
+    size_t chineseWords = static_cast<size_t>(std::ranges::any_of(
+        candidates, &CandidateInfo::bestAbbreviation));
     // Presentation can bring the best abbreviation onto the first page
     // from deeper in the list. It uses one of the word slots.
     size_t phrases =
@@ -231,7 +292,14 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
             phrases++;
         }
         english |= candidate.kind == CandidateKind::CommonEnglish;
-        result.push_back(front.place(index, candidate));
+        const bool deferSymbols =
+            exactSinglesFillPage && candidate.symbolCount > 0;
+        result.push_back(front.place(index, candidate, deferSymbols));
+        if (isWord(candidate.kind) &&
+            candidate.kind != CandidateKind::CommonEnglish &&
+            !candidate.bestAbbreviation) {
+            ++chineseWords;
+        }
     };
 
     // Whether a word was held back. Only the characters of the syllable may
@@ -240,11 +308,20 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
     for (const auto index : leadingOrder(candidates)) {
         const auto &candidate = candidates[index];
         const auto kind = candidate.kind;
+        const bool chineseWord =
+            (isWord(kind) && kind != CandidateKind::CommonEnglish) ||
+            candidate.bestAbbreviation;
+        const bool deferredEnglish =
+            kind == CandidateKind::CommonEnglish &&
+            !candidate.englishFirstPageEligible;
         bool onFront = !front.full() && kind != CandidateKind::RareEnglish &&
+                       !deferredEnglish &&
                        !(english && kind == CandidateKind::CommonEnglish);
         // A pinned word stays even when the allowance is used up.
-        if (onFront && isWord(kind) && kind != CandidateKind::PinnedPhrase &&
-            !candidate.bestAbbreviation && phrases >= limits.frontPhrases) {
+        if (onFront && chineseWord && kind != CandidateKind::PinnedPhrase &&
+            !candidate.bestAbbreviation &&
+            ((exactSinglesFillPage && chineseWords >= chineseWordLimit) ||
+             phrases >= limits.frontPhrases)) {
             onFront = false;
             held = true;
         }
@@ -260,10 +337,12 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
 
     // Too few characters to fill the front page: the keys abbreviate a word
     // then, so the words that were held back take the room that is left.
-    for (const auto group : {RestPhrase, RestLoose}) {
+    for (const auto group : {RestSingle, RestPhrase, RestLoose}) {
         std::erase_if(rest[group], [&](size_t index) {
-            if (front.full() || (english && candidates[index].kind ==
-                                                CandidateKind::CommonEnglish)) {
+            const auto &candidate = candidates[index];
+            if (front.full() ||
+                (candidate.kind == CandidateKind::CommonEnglish &&
+                 (!candidate.englishFirstPageEligible || english))) {
                 return false;
             }
             placeOnFront(index);
@@ -273,7 +352,9 @@ balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
 
     for (const auto &group : rest) {
         for (const auto index : group) {
-            result.push_back({index, false});
+            result.push_back(
+                {index, false,
+                 exactSinglesFillPage && candidates[index].symbolCount > 0});
         }
     }
     return result;

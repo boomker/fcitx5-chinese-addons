@@ -25,14 +25,18 @@ struct Candidate {
     Kind kind;
     bool hasSymbol = false;
     size_t attachedCount = 0;
+    size_t symbolCount = 0;
+    bool englishFirstPageEligible = true;
 };
 
 std::vector<CandidateInfo>
 candidateInfos(const std::vector<Candidate> &candidates) {
     std::vector<CandidateInfo> result;
     for (const auto &candidate : candidates) {
-        result.push_back(
-            {candidate.kind, candidate.attachedCount, candidate.hasSymbol});
+        result.push_back({candidate.kind, candidate.attachedCount,
+                          candidate.hasSymbol, false,
+                          candidate.symbolCount || (candidate.hasSymbol ? 1 : 0),
+                          candidate.englishFirstPageEligible});
     }
     return result;
 }
@@ -47,7 +51,10 @@ std::string layout(const std::vector<Candidate> &candidates,
         const auto marker = placement.foldSymbols    ? "*"
                             : placement.deferSymbols ? "-"
                                                      : "+";
-        labels.push_back(candidate.label + (candidate.hasSymbol ? marker : ""));
+        labels.push_back(candidate.label +
+                         ((candidate.hasSymbol || candidate.symbolCount > 0)
+                              ? marker
+                              : ""));
     }
     return stringutils::join(labels, " ");
 }
@@ -71,8 +78,8 @@ void expectGeneral(const std::vector<Candidate> &candidates,
 }
 
 void testTwoKeyOrder() {
-    // A syllable's characters fill the page after its two most competitive
-    // words. Corrections and matches of one key remain behind those words.
+    // With no English candidate, an exact syllable character stands in for
+    // the missing English slot before another abbreviation word.
     expectTwoKey({{"开始", Kind::Phrase},
                   {"kshatriya", Kind::RareEnglish},
                   {"空", Kind::Single},
@@ -85,7 +92,7 @@ void testTwoKeyOrder() {
                   {"控", Kind::Single},
                   {"箜", Kind::Single},
                   {"可", Kind::LooseSingle}},
-                 "开始 空 可是 孔 恐 控 箜 快速 考试 考生 kshatriya 可");
+                 "开始 空 孔 恐 控 箜 可是 快速 考试 考生 kshatriya 可");
     // With too few characters, abbreviation words take the room left over.
     expectTwoKey({{"给", Kind::Single},
                   {"岗位", Kind::Phrase},
@@ -114,6 +121,31 @@ void testTwoKeyOrder() {
                   {"字三", Kind::Single},
                   {"字四", Kind::Single}},
                  "词一 ok 字一 字二 字三 字四 词二");
+    // An absent English choice leaves its word slot to a full-syllable
+    // character; symbols also wait when exact characters can fill the page.
+    expectTwoKey({{"词一", Kind::Phrase, false, 1, 1},
+                  {"词二", Kind::Phrase},
+                  {"字一", Kind::Single},
+                  {"字二", Kind::Single},
+                  {"字三", Kind::Single},
+                  {"字四", Kind::Single}},
+                 "词一- 字一 字二 字三 字四 词二");
+    // Without enough exact characters, the second word fills the vacancy.
+    expectTwoKey({{"词一", Kind::Phrase},
+                  {"词二", Kind::Phrase},
+                  {"字一", Kind::Single},
+                  {"字二", Kind::Single},
+                  {"词三", Kind::Phrase}},
+                 "词一 词二 字一 字二 词三");
+    // A deferred long English completion does not consume the English slot
+    // or force the second Chinese word off a page that has room for it.
+    expectTwoKey({{"词一", Kind::Phrase},
+                  {"keyboard", Kind::CommonEnglish, false, 0, 0, false},
+                  {"词二", Kind::Phrase},
+                  {"字一", Kind::Single},
+                  {"字二", Kind::Single},
+                  {"字三", Kind::Single}},
+                 "词一 词二 字一 字二 字三 keyboard");
     // A second English word cannot take a vacant slot after the single
     // characters run out.
     expectTwoKey({{"一", Kind::Single},
@@ -187,7 +219,17 @@ void testSymbolRunBoundaries() {
         {"字二", Kind::Single},       {"字三", Kind::Single},
         {"快速", Kind::Phrase, true}, {"字四", Kind::Single}};
     expectGeneral(candidates, "开始* 字一 字二 字三 快速+ 字四");
-    expectTwoKey(candidates, "开始* 字一 字二 字三 字四 快速+");
+    expectTwoKey(candidates, "开始- 字一 字二 字三 字四 快速-");
+    // A wider measured row may reach a source beyond the original budget.
+    // Its symbols must keep waiting while more exact characters are available.
+    expectTwoKey({{"词", Kind::Phrase},
+                  {"字一", Kind::Single},
+                  {"字二", Kind::Single},
+                  {"字三", Kind::Single},
+                  {"字四", Kind::Single},
+                  {"字五", Kind::Single, true},
+                  {"字六", Kind::Single}},
+                 "词 字一 字二 字三 字四 字五- 字六");
     // Independent front-page groups are deferred intact, never merged into
     // the first run or folded into the Chinese parent candidate.
     const std::vector<Candidate> independent = {{"开始", Kind::Phrase, true},
@@ -267,7 +309,8 @@ void testEveryCandidateIsPlacedOnce() {
                 FCITX_ASSERT(!placement.foldSymbols ||
                              infos[placement.index].hasSymbol);
                 FCITX_ASSERT(!placement.deferSymbols ||
-                             infos[placement.index].hasSymbol);
+                             infos[placement.index].hasSymbol ||
+                             infos[placement.index].symbolCount > 0);
                 FCITX_ASSERT(!placement.foldSymbols || !placement.deferSymbols);
             }
         }

@@ -87,6 +87,7 @@ private:
         std::string sourceText;
         bool placeholder;
         std::vector<std::string> foldedSymbols;
+        bool deferredFromFirstPage;
         bool operator==(const RawWordState &) const = default;
     };
     RawWordState rawState(const CandidateWord *word) const;

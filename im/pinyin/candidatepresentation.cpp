@@ -40,7 +40,8 @@ PinyinCandidatePresentation::rawState(const CandidateWord *word) const {
     return {word, word->text().toString(), word->comment().toString(),
             word->sourceCandidate() ? word->sourceCandidate()->text().toString() : std::string{},
             word->isPlaceHolder(), symbol ? symbol->foldedSymbols()
-                                         : std::vector<std::string>{}};
+                                         : std::vector<std::string>{},
+            symbol && symbol->isDeferredFromFirstPage()};
 }
 
 bool PinyinCandidatePresentation::dirty() const {
@@ -117,6 +118,7 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     struct Group {
         const CandidateWord *source;
         std::vector<Symbol> symbols;
+        bool deferredFromFirstPage = false;
     };
     std::vector<const CandidateWord *> ordinary;
     std::vector<Group> groups;
@@ -132,9 +134,10 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         }
         const auto *source = symbol->sourceCandidate();
         auto [position, added] = groupIndices.emplace(source, groups.size());
-        if (added) groups.push_back({source, {}});
+        if (added) groups.push_back({source, {}, false});
         auto &group = groups[position->second];
         group.symbols.push_back({symbol, symbol->text().toString()});
+        group.deferredFromFirstPage |= symbol->isDeferredFromFirstPage();
         for (const auto &text : symbol->foldedSymbols()) {
             group.symbols.push_back({symbol, text});
         }
@@ -176,7 +179,9 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             const auto withSymbol = abbreviationFirstPageOrder(rootInfos, pageSize_ - 1);
             for (size_t ordinal = 0; ordinal < withSymbol.firstPageSize; ++ordinal) {
                 const auto *source = ordinary[withSymbol.indices[ordinal]];
-                if (groupIndices.contains(source) && !source->isDeferredFallback() &&
+                if (groupIndices.contains(source) &&
+                    !groups[groupIndices.at(source)].deferredFromFirstPage &&
+                    !source->isDeferredFallback() &&
                     (!source->isAbbreviation() || source->isBestAbbreviation())) {
                     plannedSymbolSource = source;
                     plan = withSymbol;
@@ -251,6 +256,7 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         if (auto group = groupIndices.find(word); group != groupIndices.end()) {
             const bool showHead =
                 onFront && !firstSymbol &&
+                !groups[group->second].deferredFromFirstPage &&
                 (planFirstPage ? plannedSymbolSource == word
                  : automaticSymbols_
                      ? static_cast<int>(words_.size()) < pageSize_
