@@ -1256,6 +1256,11 @@ PinyinEngine::preeditSyllableActions(InputContext *inputContext) const {
     if (!tabbed || tabbed->inStrokeFilterMode()) {
         return {};
     }
+    if (inputContext->inputPanel().preedit().empty()) {
+        // The Android strip is hidden without panel preedit. Clear stale action
+        // IDs without traversing candidates to build a projection.
+        return tabbed->preeditSyllableActions({});
+    }
     std::vector<libime::PinyinPreeditSyllable> syllables;
     preeditWithCursor(inputContext, false, &syllables);
     return tabbed->preeditSyllableActions(syllables);
@@ -1857,7 +1862,8 @@ void PinyinEngine::updateUI(InputContext *inputContext) {
         std::vector<EnglishPrediction> groupedSpellCandidates;
         if (state->groupedInput_ && *config_.spellEnabled &&
             pyBeforeCursor.size() >= 2 &&
-            context.nextSyllableOffset() == selectedLength) {
+            context.nextSyllableOffset() == selectedLength &&
+            !context.hasSelectedSyllable(selectedLength, context.size())) {
             const auto letters =
                 groupedEnglishLetters(pyBeforeCursor, state->groupedKeys_);
             if (!letters.empty()) {
@@ -3961,7 +3967,9 @@ bool PinyinEngine::handleEnglishWildcard(KeyEvent &event) {
     };
     if (literal.empty()) {
         if (context.empty() || context.cursor() != context.size() ||
-            context.selectedLength() || context.nextSyllableOffset()) {
+            context.selectedLength() || context.nextSyllableOffset() ||
+            context.hasSelectedSyllable(context.selectedLength(),
+                                        context.size())) {
             return false;
         }
         const auto &input = context.userInput();
@@ -4412,6 +4420,14 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
         const auto index =
             sym - (exactKey ? GroupedExactBase : GroupedLiteralBase);
         const char letter = index < 26 ? 'a' + index : 'A' + index - 26;
+        if (literalKey && !state->englishInput_ &&
+            state->literalInput_.empty() && !state->context_.empty() &&
+            state->context_.hasSelectedSyllable(
+                state->context_.selectedLength(), state->context_.size())) {
+            state->context_.type(std::string(1, letter));
+            updateUI(inputContext);
+            return;
+        }
         const bool startsEnglish =
             state->context_.empty() && state->literalInput_.empty();
         bool startsGroupedEnglish = false;
@@ -4432,6 +4448,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             startsGroupedEnglish =
                 state->groupedInput_ && index < 26 && selected == 0 &&
                 context.nextSyllableOffset() == selected && prefix.empty() &&
+                !context.hasSelectedSyllable(selected, context.size()) &&
                 !allRemaining.empty() &&
                 std::ranges::all_of(allRemaining, [](char chr) {
                     return charutils::islower(chr) || groupedExactLetter(chr);

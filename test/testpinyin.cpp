@@ -349,6 +349,7 @@ void testGroupedShuangpinEditing(Instance *instance) {
             "grouped-editing");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
         ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        ic->focusIn();
         configureGroupedShuangpin(instance, ic, "Xiaohe");
 
         sendGroupedInput(frontend, ic, "nihv");
@@ -581,6 +582,7 @@ void testGroupedShuangpinSyllableActions(Instance *instance) {
             "grouped-syllable-actions");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
         ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        ic->focusIn();
         configureGroupedShuangpin(instance, ic, "Xiaohe");
         sendGroupedInput(frontend, ic, "nihc");
         FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "ni hc");
@@ -1120,6 +1122,7 @@ void testCustomGroupedShuangpinSyllableActions(Instance *instance) {
             "custom-grouped-syllable-actions");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
         ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        ic->focusIn();
         configureGroupedShuangpin(instance, ic, "Xiaohe");
         configureCustomGroups(frontend, ic, CustomRegroupedKeys);
         sendCustomGroupedInput(frontend, ic, CustomRegroupedKeys, "nihc");
