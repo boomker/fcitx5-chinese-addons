@@ -1,3 +1,7 @@
+-- @id pinyin.time
+-- @name 时间
+-- @version 1.0.0
+-- @api 1
 --
 -- SPDX-FileCopyrightText: 2010 Peng Wu <alexepico@gmail.com>
 -- SPDX-FileCopyrightText: 2020 Weng Xuetian <wengxt@gmail.com>
@@ -5,22 +9,8 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
 ---- encoding: UTF-8
-local fcitx = require("fcitx")
-
--- Only inspect marker names. Never load code from the configuration directory.
-local enabled = true
-for _, file in ipairs(fcitx.standardPathLocate(fcitx.StandardPath.PkgConfig, "lua/disabled", ".disabled")) do
-    if file:match("[^/]+$") == "pinyin.time.disabled" then
-        enabled = false
-        break
-    end
-end
-
--- LuaAddon keeps the previous state on reload failure. Report this state's snapshot.
-function pinyin_time_enabled()
-    return enabled and "1" or "0"
-end
-if not enabled then return end
+-- On Android the host checks pinyin.time.disabled before loading this file.
+local fcitx = fcitx or require("fcitx")
 
 local function is_pinyin_input_method()
     local name = fcitx.currentInputMethod()
@@ -42,7 +32,6 @@ local _CHINESE_DIGITS = {
   [9] = "九",
   [10] = "十",
 }
-local _TIME_PATTERN = "^(%d+):(%d+)$"
 
 local function get_chinese_math_num(num)
     local ret
@@ -87,6 +76,14 @@ local function normalize_time(h, m)
     return string.format("%02d:%02d", h, m)
 end
 
+local function decimal(value)
+    for i = 1, #value do
+        local byte = value:byte(i)
+        if byte < 48 or byte > 57 then error("Invalid number") end
+    end
+    return tonumber(value)
+end
+
 function pinyin_get_time(input)
     if not is_pinyin_input_method() then
         return nil
@@ -96,11 +93,10 @@ function pinyin_get_time(input)
     if #input == 0 then
         now = os.date("%H:%M")
     end
-    local hour, minute
-    now:gsub(_TIME_PATTERN, function(h, m)
-        hour = tonumber(h)
-        minute = tonumber(m)
-    end)
+    local split = now:find(":", 1, true)
+    if not split then return nil end
+    local hour = decimal(now:sub(1, split - 1))
+    local minute = decimal(now:sub(split + 1))
     _verify_time(hour, minute)
     return {
         normalize_time(hour, minute),

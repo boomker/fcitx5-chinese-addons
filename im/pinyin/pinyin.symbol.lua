@@ -1,3 +1,7 @@
+-- @id pinyin.symbol
+-- @name 符号
+-- @version 1.0.0
+-- @api 1
 --
 -- SPDX-FileCopyrightText: 2010 Peng Wu <alexepico@gmail.com>
 -- SPDX-FileCopyrightText: 2020 Weng Xuetian <wengxt@gmail.com>
@@ -5,22 +9,8 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
 ---- encoding: UTF-8
-local fcitx = require("fcitx")
-
--- Only inspect marker names. Never load code from the configuration directory.
-local enabled = true
-for _, file in ipairs(fcitx.standardPathLocate(fcitx.StandardPath.PkgConfig, "lua/disabled", ".disabled")) do
-    if file:match("[^/]+$") == "pinyin.symbol.disabled" then
-        enabled = false
-        break
-    end
-end
-
--- LuaAddon keeps the previous state on reload failure. Report this state's snapshot.
-function pinyin_symbol_enabled()
-    return enabled and "1" or "0"
-end
-if not enabled then return end
+-- On Android the host checks pinyin.symbol.disabled before loading this file.
+local fcitx = fcitx or require("fcitx")
 
 local function is_pinyin_input_method()
     local name = fcitx.currentInputMethod()

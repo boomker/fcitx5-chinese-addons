@@ -1,3 +1,7 @@
+-- @id pinyin.date
+-- @name 日期
+-- @version 1.0.0
+-- @api 1
 --
 -- SPDX-FileCopyrightText: 2010 Peng Wu <alexepico@gmail.com>
 -- SPDX-FileCopyrightText: 2020 Weng Xuetian <wengxt@gmail.com>
@@ -5,22 +9,8 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
 ---- encoding: UTF-8
-local fcitx = require("fcitx")
-
--- Only inspect marker names. Never load code from the configuration directory.
-local enabled = true
-for _, file in ipairs(fcitx.standardPathLocate(fcitx.StandardPath.PkgConfig, "lua/disabled", ".disabled")) do
-    if file:match("[^/]+$") == "pinyin.date.disabled" then
-        enabled = false
-        break
-    end
-end
-
--- LuaAddon keeps the previous state on reload failure. Report this state's snapshot.
-function pinyin_date_enabled()
-    return enabled and "1" or "0"
-end
-if not enabled then return end
+-- On Android the host checks pinyin.date.disabled before loading this file.
+local fcitx = fcitx or require("fcitx")
 
 local function is_pinyin_input_method()
     local name = fcitx.currentInputMethod()
@@ -42,7 +32,6 @@ local _CHINESE_DIGITS = {
   [9] = "九",
   [10] = "十",
 }
-local _DATE_PATTERN = "^(%d+)-(%d+)-(%d+)$"
 local _MONTH_TABLE_LEAF = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
 
 local function get_chinese_math_num(num)
@@ -68,12 +57,9 @@ end
 
 local function get_chinese_non_math_num(num)
     local ret = ""
-    for ch in tostring(num):gmatch(".") do
-        local c = ch
-        if c >= "0" and c <= "9" then
-            c = _CHINESE_DIGITS[tonumber(c)]
-        end
-        ret = ret .. c
+    local digits = tostring(num)
+    for i = 1, #digits do
+        ret = ret .. _CHINESE_DIGITS[tonumber(digits:sub(i, i))]
     end
     return ret
 end
@@ -113,6 +99,14 @@ local function normalize_date(y, m, d)
     return string.format("%d-%02d-%02d", y, m, d)
 end
 
+local function decimal(value)
+    for i = 1, #value do
+        local byte = value:byte(i)
+        if byte < 48 or byte > 57 then error("Invalid number") end
+    end
+    return tonumber(value)
+end
+
 function pinyin_get_date(input)
     if not is_pinyin_input_method() then
         return nil
@@ -122,12 +116,12 @@ function pinyin_get_date(input)
     if #input == 0 then
         now = os.date("%Y-%m-%d")
     end
-    local year, month, day
-    now:gsub(_DATE_PATTERN, function(y, m, d)
-        year = tonumber(y)
-        month = tonumber(m)
-        day = tonumber(d)
-    end)
+    local first = now:find("-", 1, true)
+    local second = first and now:find("-", first + 1, true)
+    if not second then return nil end
+    local year = decimal(now:sub(1, first - 1))
+    local month = decimal(now:sub(first + 1, second - 1))
+    local day = decimal(now:sub(second + 1))
     _verify_date_with_year(year, month, day)
     return {
         normalize_date(year, month, day),

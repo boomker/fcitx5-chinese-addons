@@ -1,18 +1,8 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 
 -- Run with: lua testpinyinlua.lua /path/to/im/pinyin
-local disabledFiles
 local currentInputMethod = "pinyin"
-package.preload.fcitx = function()
-    return {
-        currentInputMethod = function() return currentInputMethod end,
-        StandardPath = {PkgConfig = 1},
-        standardPathLocate = function(pathType, path, suffix)
-            assert(pathType == 1 and path == "lua/disabled" and suffix == ".disabled")
-            return disabledFiles
-        end,
-    }
-end
+fcitx = {currentInputMethod = function() return currentInputMethod end}
 
 -- Capture the real extension's registrations without requiring a running IME.
 local commands, triggers = {}, {}
@@ -39,28 +29,15 @@ local plugins = {
     {"time", "sj", "pinyin_get_time", "时间", "pinyin_get_current_time"},
     {"symbol", "fh", "pinyin_get_symbol"},
 }
--- Like imeapi reload, use a fresh set of callbacks and registrations each time.
-for _, mask in ipairs({7, 6, 5, 4, 3, 2, 1, 0, 7}) do
-    commands, triggers, disabledFiles = {}, {}, {"/config/lua/disabled/other.pinyin.time.disabled"}
-    local enabled = {}
-    for i, plugin in ipairs(plugins) do
-        enabled[i] = math.floor(mask / 2^(i-1)) % 2 == 1
-        if not enabled[i] then
-            table.insert(disabledFiles, "/config/lua/disabled/pinyin." .. plugin[1] .. ".disabled")
-        end
-        _G[plugin[3]] = nil
-        if plugin[5] then _G[plugin[5]] = nil end
-    end
-    for i, plugin in ipairs(plugins) do
-        dofile(dir .. "/pinyin." .. plugin[1] .. ".lua")
-        assert(_G["pinyin_" .. plugin[1] .. "_enabled"]() == (enabled[i] and "1" or "0"))
-        assert(commands[plugin[2]] == (enabled[i] and plugin[3] or nil))
-        assert((type(_G[plugin[3]]) == "function") == enabled[i])
-        if plugin[4] then
-            assert(triggers[plugin[4]] == (enabled[i] and plugin[5] or nil))
-            assert((type(_G[plugin[5]]) == "function") == enabled[i])
-        end
-    end
+for _, plugin in ipairs(plugins) do
+    local id = "pinyin." .. plugin[1]
+    local file = assert(io.open(dir .. "/" .. id .. ".lua", "r"))
+    assert(file:read("l") == "-- @id " .. id)
+    assert(file:read("l"):match("^%-%- @name .+"))
+    assert(file:read("l") == "-- @version 1.0.0")
+    assert(file:read("l") == "-- @api 1")
+    file:close()
+    dofile(dir .. "/" .. id .. ".lua")
 end
 
 local function expectValues(actual, expected)
