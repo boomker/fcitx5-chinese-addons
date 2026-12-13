@@ -458,6 +458,85 @@ void testAbbreviationPageOrder() {
                   std::vector<size_t>{0, 1, 2, 3, 4}));
 }
 
+void testLuaRunsKeepReservedCandidatesBeforeThem() {
+    // Time stays ahead of an unlearned best abbreviation at every row width,
+    // even when a single slot cannot accommodate both source and reservation.
+    for (size_t luaCount = 1; luaCount <= 5; ++luaCount) {
+        std::vector<FirstPageCandidateInfo> sourceFirst(8);
+        for (size_t index = 1; index <= luaCount; ++index)
+            sourceFirst[index].luaCandidate = true;
+        sourceFirst[7].abbreviation = sourceFirst[7].bestAbbreviation = true;
+        for (size_t capacity = 1; capacity <= 7; ++capacity) {
+            const auto plan = abbreviationFirstPageOrder(sourceFirst, capacity);
+            FCITX_ASSERT(plan.firstPageSize == capacity);
+            FCITX_ASSERT(plan.indices.front() == 0);
+            if (capacity > 1)
+                FCITX_ASSERT(std::find(plan.indices.begin(),
+                                       plan.indices.begin() + capacity, size_t{7}) !=
+                             plan.indices.begin() + capacity);
+            const auto firstLua = std::find(plan.indices.begin(), plan.indices.end(), size_t{1});
+            for (size_t offset = 0; offset < luaCount; ++offset)
+                FCITX_ASSERT(*(firstLua + offset) == offset + 1);
+            auto sorted = plan.indices;
+            std::ranges::sort(sorted);
+            for (size_t index = 0; index < sorted.size(); ++index)
+                FCITX_ASSERT(sorted[index] == index);
+        }
+        // Learning has already promoted the abbreviation ahead of Time.
+        std::rotate(sourceFirst.begin(), sourceFirst.end() - 1, sourceFirst.end());
+        for (size_t capacity = 1; capacity <= 7; ++capacity) {
+            const auto plan = abbreviationFirstPageOrder(sourceFirst, capacity);
+            FCITX_ASSERT(plan.firstPageSize == capacity);
+            FCITX_ASSERT(plan.indices.front() == 0);
+            FCITX_ASSERT(sourceFirst[plan.indices.front()].bestAbbreviation);
+        }
+    }
+    // Source, emoji, three Lua results, ordinary word, best abbreviation.
+    std::vector<FirstPageCandidateInfo> candidates(7);
+    for (size_t index = 2; index < 5; ++index) candidates[index].luaCandidate = true;
+    candidates[6].abbreviation = candidates[6].bestAbbreviation = true;
+    auto plan = abbreviationFirstPageOrder(candidates, 4);
+    FCITX_ASSERT(plan.firstPageSize == 4);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{0, 1, 6, 2, 3, 4, 5}));
+    // The same run can fit entirely; its internal order still stays intact.
+    plan = abbreviationFirstPageOrder(candidates, 5);
+    FCITX_ASSERT(plan.firstPageSize == 5);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{0, 1, 6, 2, 3, 4, 5}));
+    // Once the run ends naturally, a following reservation needs no move.
+    plan = abbreviationFirstPageOrder(candidates, 6);
+    FCITX_ASSERT(plan.firstPageSize == 6);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{0, 1, 2, 3, 4, 6, 5}));
+
+    // Both recovery in slot two and best at the page end cut a leading run.
+    candidates.assign(7, {});
+    for (size_t index = 0; index < 4; ++index) candidates[index].luaCandidate = true;
+    candidates[5].fallback = true;
+    candidates[6].abbreviation = candidates[6].bestAbbreviation = true;
+    plan = abbreviationFirstPageOrder(candidates, 4);
+    FCITX_ASSERT(plan.firstPageSize == 4);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{5, 6, 0, 1, 2, 3, 4}));
+    plan = abbreviationFirstPageOrder(candidates, 6);
+    FCITX_ASSERT(plan.firstPageSize == 6);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{5, 0, 1, 2, 3, 6, 4}));
+
+    // Separate original runs must not be merged across an ordinary candidate.
+    candidates.assign(8, {});
+    for (const size_t index : {1, 2, 4, 5}) candidates[index].luaCandidate = true;
+    candidates[7].abbreviation = candidates[7].bestAbbreviation = true;
+    plan = abbreviationFirstPageOrder(candidates, 6);
+    FCITX_ASSERT(plan.firstPageSize == 6);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{0, 1, 2, 3, 7, 4, 5, 6}));
+
+    // Explicit fixed slots remain authoritative even inside a split run.
+    candidates.assign(7, {});
+    for (size_t index = 1; index < 4; ++index) candidates[index].luaCandidate = true;
+    candidates[2].fixed = true;
+    candidates[6].abbreviation = candidates[6].bestAbbreviation = true;
+    plan = abbreviationFirstPageOrder(candidates, 4);
+    FCITX_ASSERT(plan.firstPageSize == 4);
+    FCITX_ASSERT((plan.indices == std::vector<size_t>{0, 1, 2, 6, 3, 4, 5}));
+}
+
 void testAbbreviationOrderIsCompleteAndStable() {
     uint32_t seed = 9173;
     const auto next = [&] { seed = seed * 1664525 + 1013904223; return seed; };
@@ -612,6 +691,7 @@ int main() {
     testGeneralOrder();
     testEveryCandidateIsPlacedOnce();
     testAbbreviationPageOrder();
+    testLuaRunsKeepReservedCandidatesBeforeThem();
     testLengthMatchedRecoveryKeepsTheFirstSlot();
     testPreferredCorrectionPreservesIntermediatePinnedSlots();
     testAbbreviationOrderIsCompleteAndStable();

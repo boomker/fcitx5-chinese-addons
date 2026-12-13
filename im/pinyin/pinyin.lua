@@ -7,6 +7,13 @@
 ---- encoding: UTF-8
 local fcitx = require("fcitx")
 
+local function is_pinyin_input_method()
+    local name = fcitx.currentInputMethod()
+    -- Built-in and custom shuangpin schemes have their own input method IDs.
+    return name == "pinyin" or name == "shuangpin" or
+           name:sub(1, #"shuangpin-") == "shuangpin-"
+end
+
 local _CHINESE_DIGITS = {
   [0] = "〇",
   [1] = "一",
@@ -115,7 +122,7 @@ local function normalize_time(h, m)
 end
 
 function pinyin_get_time(input)
-    if fcitx.currentInputMethod() ~= "pinyin" and fcitx.currentInputMethod() ~= "shuangpin"  then
+    if not is_pinyin_input_method() then
         return nil
     end
 
@@ -137,7 +144,7 @@ function pinyin_get_time(input)
 end
 
 function pinyin_get_date(input)
-    if fcitx.currentInputMethod() ~= "pinyin" and fcitx.currentInputMethod() ~= "shuangpin"  then
+    if not is_pinyin_input_method() then
         return nil
     end
 
@@ -447,7 +454,7 @@ local _ARROW_SYMBOL = {
 }
 
 function pinyin_get_symbol(input)
-    if fcitx.currentInputMethod() ~= "pinyin" and fcitx.currentInputMethod() ~= "shuangpin"  then
+    if not is_pinyin_input_method() then
         return nil
     end
 

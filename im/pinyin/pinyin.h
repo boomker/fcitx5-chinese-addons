@@ -556,6 +556,8 @@ public:
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidatePinyinAnnotationOnTop);
     bool candidateIsPreferredFallback(const CandidateWord *candidate) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateIsPreferredFallback);
+    bool candidateIsLua(const CandidateWord *candidate) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateIsLua);
 
     void initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);

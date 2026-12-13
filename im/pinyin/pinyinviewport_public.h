@@ -18,6 +18,8 @@ FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidatePinyinAnnotationOnTop,
                              bool(const fcitx::CandidateWord *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateIsPreferredFallback,
                              bool(const fcitx::CandidateWord *));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateIsLua,
+                             bool(const fcitx::CandidateWord *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshCandidatePreedit,
                              void(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(

@@ -42,6 +42,15 @@ if(TARGET chaizi-dict)
     add_dependencies(testpinyin chaizi-dict)
 endif()
 add_test(NAME testpinyin COMMAND testpinyin)
+find_program(PINYIN_LUA_EXECUTABLE NAMES lua lua5.4 lua5.3 lua5.2 lua5.1 luajit
+             NO_CMAKE_FIND_ROOT_PATH)
+if(PINYIN_LUA_EXECUTABLE)
+    add_test(NAME testpinyinlua COMMAND "${PINYIN_LUA_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/testpinyinlua.lua"
+             "${PROJECT_SOURCE_DIR}/im/pinyin/pinyin.lua")
+else()
+    message(STATUS "Lua interpreter not found; skipping testpinyinlua")
+endif()
 add_executable(testpinyinviewport testpinyinviewport.cpp)
 target_link_libraries(testpinyinviewport Fcitx5::Core Fcitx5::Module::TestFrontend)
 add_dependencies(testpinyinviewport pinyin pinyinhelper punctuation copy-addon copy-im)

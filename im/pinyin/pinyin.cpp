@@ -1394,6 +1394,10 @@ bool PinyinEngine::candidateIsPreferredFallback(
            !pinyin->isDeferredFallback();
 }
 
+bool PinyinEngine::candidateIsLua(const CandidateWord *candidate) const {
+    return dynamic_cast<const LuaCandidateWord *>(candidate) != nullptr;
+}
+
 bool PinyinEngine::candidatePinyinAnnotationOnTop(
     const CandidateWord *candidate) const {
     if (*config_.pinyinAnnotationPlacement != PinyinAnnotationPlacement::Top ||

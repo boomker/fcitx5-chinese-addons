@@ -172,7 +172,8 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
                                  word->isAbbreviation(), word->isBestAbbreviation(),
                                  word->isFallback(), word->isDeferredFallback(),
                                  spell && spell->isRareEnglish(),
-                                 completion && completion->isRareCompletion()});
+                                 completion && completion->isRareCompletion(),
+                                 dynamic_cast<const LuaCandidateWord *>(word) != nullptr});
         }
         auto plan = abbreviationFirstPageOrder(rootInfos, pageSize_);
         if (pageSize_ > 1) {
@@ -312,7 +313,8 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
                      (planFirstPage && source &&
                       (word != firstSymbol || !plannedRoots.contains(source))),
                  spell && spell->isRareEnglish(),
-                 completion && completion->isRareCompletion()});
+                 completion && completion->isRareCompletion(),
+                 dynamic_cast<const LuaCandidateWord *>(word) != nullptr});
         }
         auto mapping = abbreviationFirstPageOrder(infos, firstPageLength_);
         if (planFirstPage && plannedSymbolSource) {

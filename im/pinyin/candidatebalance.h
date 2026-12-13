@@ -125,6 +125,7 @@ struct FirstPageCandidateInfo {
     bool deferredFallback = false;
     bool rareEnglish = false;
     bool rareCompletion = false;
+    bool luaCandidate = false;
 };
 
 struct FirstPageCandidateOrder {

@@ -434,8 +434,12 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     std::iota(order.begin(), order.end(), size_t{0});
     const auto best = std::ranges::find_if(candidates, &FirstPageCandidateInfo::bestAbbreviation);
     const bool hasBest = best != candidates.end();
+    const bool hasLua =
+        std::ranges::any_of(candidates, &FirstPageCandidateInfo::luaCandidate);
     capacity = std::min(capacity, count);
-    if (!capacity || (capacity == 1 && candidates.front().fallback) ||
+    // A one-slot Lua page keeps the engine's leading source (or a learned
+    // abbreviation already ranked first), instead of replacing it with a hint.
+    if (!capacity || (capacity == 1 && (candidates.front().fallback || hasLua)) ||
         (!hasBest &&
          std::ranges::none_of(candidates,
                               &FirstPageCandidateInfo::deferredFallback)))
@@ -512,6 +516,46 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
         std::vector<FirstPageCandidateInfo> unpinned(candidates.begin(), candidates.end());
         for (auto &candidate : unpinned) candidate.fallback = false;
         return abbreviationFirstPageOrder(unpinned, requestedCapacity);
+    }
+    // Reservations may split a Lua run, including at the page boundary. Move
+    // those intruders before the visible run without changing page membership.
+    // Identify runs in engine order; unrelated Lua runs must stay independent.
+    if (!hasLua)
+        return {std::move(order), capacity};
+    std::vector<size_t> luaRuns(count, count);
+    size_t run = count;
+    for (size_t index = 0; index < count; ++index) {
+        if (!candidates[index].luaCandidate) {
+            run = count;
+        } else {
+            if (run == count) run = index;
+            luaRuns[index] = run;
+        }
+    }
+    std::vector<size_t> lastLuaPosition(count, 0);
+    for (size_t position = 0; position < count; ++position) {
+        const auto id = luaRuns[order[position]];
+        if (id != count) lastLuaPosition[id] = position;
+    }
+    size_t activeRun = count;
+    size_t runStart = 0;
+    for (size_t position = 0; position < capacity; ++position) {
+        const auto index = order[position];
+        if (candidates[index].fixed) {
+            // Explicit user slots still win over presentation hints.
+            activeRun = count;
+        } else if (const auto id = luaRuns[index]; id != count) {
+            if (id != activeRun) {
+                activeRun = id;
+                runStart = position;
+            }
+        } else if (activeRun != count && position < lastLuaPosition[activeRun]) {
+            std::rotate(order.begin() + runStart, order.begin() + position,
+                        order.begin() + position + 1);
+            ++runStart;
+        } else {
+            activeRun = count;
+        }
     }
     return {std::move(order), capacity};
 }
