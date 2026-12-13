@@ -1150,7 +1150,10 @@ void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
         const auto uuid = frontend->call<ITestFrontend::createInputContext>(
             "custom-raw-code-is-not-full-pinyin");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
-        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        ic->setCapabilityFlags(CapabilityFlags{});
+        // Activation reapplies the configured profile. Focus before installing
+        // the test mapping so the first key does not overwrite it.
+        ic->focusIn();
         configureGroupedShuangpin(instance, ic, "Xiaohe");
         auto *state = ic->propertyAs<PinyinState>("pinyinState");
         auto *ime = state->context_.ime();
@@ -1171,7 +1174,7 @@ void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
         // Bind the displayed source spelling to ba independent of model data.
         dict->addWord(libime::PinyinDictionary::UserDict, "ba", "把", 100.0f);
         sendCustomGroupedInput(frontend, ic, groups, "ni");
-        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "ni");
+        FCITX_ASSERT(ic->inputPanel().preedit().toString() == "ni");
         auto *addon = instance->addonManager().addon("pinyin");
         const auto actions =
             addon->call<IPinyinEngine::preeditSyllableActions>(ic);
@@ -1187,7 +1190,7 @@ void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
         FCITX_ASSERT(state->context_.syllableSelected(0, 2));
         frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"), false);
         FCITX_ASSERT(!state->context_.syllableSelected(0, 2));
-        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "ni");
+        FCITX_ASSERT(ic->inputPanel().preedit().toString() == "ni");
         const auto restoredActions =
             addon->call<IPinyinEngine::preeditSyllableActions>(ic);
         const auto restoredAlternative = std::ranges::find_if(
@@ -1195,7 +1198,19 @@ void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
         FCITX_ASSERT(restoredAlternative != restoredActions.end());
         ic->inputPanel().candidateList()->toTabbed()->triggerTabAction(
             restoredAlternative->id());
-        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "mi");
+        FCITX_ASSERT(ic->inputPanel().preedit().toString() == "mi");
+        ic->reset();
+
+        // The same input has candidates but no syllable strip when the
+        // client renders the preedit instead of the input panel.
+        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        sendCustomGroupedInput(frontend, ic, groups, "ni");
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "ni");
+        FCITX_ASSERT(ic->inputPanel().preedit().empty());
+        FCITX_ASSERT(ic->inputPanel().candidateList() &&
+                     !ic->inputPanel().candidateList()->empty());
+        FCITX_ASSERT(
+            addon->call<IPinyinEngine::preeditSyllableActions>(ic).empty());
         ic->reset();
         if (previousCost) {
             dict->addWord(libime::PinyinDictionary::UserDict, "ba", "把",
@@ -1214,7 +1229,8 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
         const auto uuid = frontend->call<ITestFrontend::createInputContext>(
             "shuangpin-abbreviated-preedit-boundaries");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
-        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        ic->setCapabilityFlags(CapabilityFlags{});
+        ic->focusIn();
         configureGroupedShuangpin(instance, ic, "Xiaohe");
         auto *state = ic->propertyAs<PinyinState>("pinyinState");
         auto *dict = state->context_.ime()->dict();
@@ -1235,7 +1251,7 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
             ic->reset();
             frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
             frontend->call<ITestFrontend::keyEvent>(uuid, Key("d"), false);
-            FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "b d");
+            FCITX_ASSERT(ic->inputPanel().preedit().toString() == "b d");
             const auto actions =
                 addon->call<IPinyinEngine::preeditSyllableActions>(ic);
             const auto bai = std::ranges::find_if(
@@ -1245,13 +1261,13 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
             ic->inputPanel().candidateList()->toTabbed()->triggerTabAction(
                 bai->id());
             FCITX_ASSERT(state->context_.syllableSelected(0, 2));
-            FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() ==
+            FCITX_ASSERT(ic->inputPanel().preedit().toString() ==
                          (fullPinyin ? "bai" : "bd"));
             frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"),
                                                     false);
             FCITX_ASSERT(!state->context_.syllableSelected(0, 2));
             FCITX_ASSERT(state->context_.userInput() == "bd");
-            FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "b d");
+            FCITX_ASSERT(ic->inputPanel().preedit().toString() == "b d");
         }
 
         RawConfig complete;
@@ -1262,7 +1278,7 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
         ic->reset();
         frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
         frontend->call<ITestFrontend::keyEvent>(uuid, Key("d"), false);
-        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "bd");
+        FCITX_ASSERT(ic->inputPanel().preedit().toString() == "bd");
         const auto actions =
             addon->call<IPinyinEngine::preeditSyllableActions>(ic);
         const auto bai = std::ranges::find_if(
@@ -1274,7 +1290,7 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
         frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"), false);
         FCITX_ASSERT(!state->context_.syllableSelected(0, 2));
         FCITX_ASSERT(state->context_.userInput() == "bd");
-        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "bd");
+        FCITX_ASSERT(ic->inputPanel().preedit().toString() == "bd");
         ic->reset();
         if (previousCost) {
             dict->addWord(libime::PinyinDictionary::UserDict, "bu'dui",
@@ -1679,14 +1695,29 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
             if (input == "os" || input == "ra") {
                 FCITX_ASSERT(findCandidateOrDie(ic, expected) >= 0);
                 verifyPage(false);
-            } else {
-                FCITX_ASSERT(actual.front() == expected) << input << ": " << actual;
+            } else if (input == "we" || input == "fe") {
+                // Only a higher-scoring correction may precede the best
+                // abbreviation, which must still appear on the first page.
+                const int index = findCandidateOrDie(ic, expected);
+                auto *bulk = ic->inputPanel().candidateList()->toBulk();
+                FCITX_ASSERT(
+                    index == 0 ||
+                    (index == 1 && bulk->candidateFromAll(0).isFallback()))
+                    << input << ": " << actual;
+                FCITX_ASSERT(
+                    bulk->candidateFromAll(index).isBestAbbreviation());
+                const auto visible = verifyPage(true);
+                FCITX_ASSERT(std::ranges::find(visible, expected) !=
+                             visible.end())
+                    << input << ": " << visible;
                 if (input == "fe") {
                     // e also abbreviates er: fan'er wins the shared score,
                     // while the original fen'e reading remains selectable.
                     FCITX_ASSERT(findCandidateOrDie(ic, "份额") >= 0);
-                    verifyPage(true);
                 }
+            } else {
+                FCITX_ASSERT(actual.front() == expected)
+                    << input << ": " << actual;
             }
             ic->reset();
         }
@@ -1709,7 +1740,7 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
 
         // A rare completion is still selectable, but cannot crowd the front
         // page of a longer input. A frequent longer word keeps its position.
-        type("ksha");
+        type("isha"); // i and o are adjacent on the same keyboard row.
         FCITX_ASSERT(findCandidateOrDie(ic, "osha") >=
                      static_cast<int>(frontSize))
             << allCandidateTexts(ic);
@@ -2237,10 +2268,18 @@ void testVQuickPhraseTrigger(Instance *instance) {
         FCITX_ASSERT(ic);
         instance->setCurrentInputMethod(ic, "pinyin", true);
 
+        ic->focusIn();
+        auto *engine = instance->inputMethodEngine(ic);
+        const auto *entry = instance->inputMethodEntry(ic);
+        RawConfig saved, config;
+        engine->getConfigForInputMethod(*entry)->save(saved);
+        config.setValueByPath("VAsQuickphrase", "True");
+        engine->setConfigForInputMethod(*entry, config);
         testfrontend->call<ITestFrontend::keyEvent>(uuid, Key("v"), false);
         testfrontend->call<ITestFrontend::keyEvent>(uuid, Key("."), false);
         FCITX_ASSERT(ic->inputPanel().preedit().toString() == "v.");
 
+        engine->setConfigForInputMethod(*entry, saved);
         instance->setCurrentInputMethod(ic, "shuangpin", true);
         ic->reset();
         testfrontend->call<ITestFrontend::keyEvent>(uuid, Key("V"), false);
