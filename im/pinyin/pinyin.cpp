@@ -199,6 +199,31 @@ std::string groupedExactText(std::string_view input) {
     return result;
 }
 
+#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+std::optional<std::string>
+exactGroupedCode(std::string_view input,
+                 const std::vector<std::string> &groups) {
+    std::string result;
+    result.reserve(input.size());
+    for (const char key : input) {
+        if (const auto exact = groupedExactLetter(key)) {
+            result.push_back(exact);
+            continue;
+        }
+        const auto group = std::ranges::find_if(
+            groups, [key](const auto &group) { return group.front() == key; });
+        if (group == groups.end() || group->size() != 1) {
+            return std::nullopt;
+        }
+        if (group->front() < 'a' || group->front() > 'z') {
+            return std::nullopt;
+        }
+        result.push_back(group->front());
+    }
+    return result;
+}
+#endif
+
 std::vector<std::string>
 groupedEnglishLetters(std::string_view input,
                       const std::vector<std::string> &groups) {
@@ -797,12 +822,13 @@ void PinyinEngine::updatePredict(InputContext *inputContext) {
 #ifdef FCITX_HAS_LUA
 std::vector<std::string>
 PinyinEngine::luaCandidateTrigger(InputContext *ic,
-                                  const std::string &candidateString) {
+                                  const std::string &candidateString,
+                                  const char *function) {
     std::vector<std::string> result;
     RawConfig arg;
     arg.setValue(candidateString);
     auto ret = imeapi()->call<ILuaAddon::invokeLuaFunction>(
-        ic, "candidateTrigger", arg);
+        ic, function, arg);
     const auto *length = ret.valueByPath("Length");
     try {
         if (length) {
@@ -1824,6 +1850,37 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         auto &inputPanel = inputContext->inputPanel();
         // Update candidate
         const auto &pinyinCandidates = context.candidatesToCursor();
+        std::vector<std::string> codeCandidates;
+        std::unordered_set<std::string> codeCandidateSet;
+#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+        // This is an Android loader extension. Upstream imeapi does not have
+        // the entry point and would log an error if we called it there.
+        // Keep the exact whole buffer: neither decoded text, the cursor view,
+        // nor a compact layout's projected keys identify a shortcut.
+        const bool exactComposition =
+            context.cursor() == context.size() &&
+            context.selectedLength() == 0 &&
+            !context.hasSelectedSyllable(0, context.size());
+        std::optional<std::string> exactCode;
+        if (state->compactLayout_ && state->groupedInput_ &&
+            state->literalInput_.empty() && !state->englishInput_ &&
+            exactComposition && !context.userInput().empty()) {
+            exactCode = exactGroupedCode(context.userInput(),
+                                         state->groupedKeys_);
+        } else if (!state->groupedInput_ && !state->compactLayout_ &&
+                   state->literalInput_.empty() && !state->englishInput_ &&
+                   exactComposition) {
+            exactCode = context.userInput();
+        }
+        if (exactCode && imeapi()) {
+            for (auto &word : luaCandidateTrigger(inputContext, *exactCode,
+                                                  "androidCodeTrigger")) {
+                if (codeCandidateSet.insert(word).second) {
+                    codeCandidates.push_back(std::move(word));
+                }
+            }
+        }
+#endif
         auto corrections =
             !state->compactLayout_ && !state->groupedInput_
                 ? shuangpinCorrections(context, &shuangpinHistory_)
@@ -1893,7 +1950,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             }
         }
         if (pinyinCandidates.empty() && !correction &&
-            groupedSpellCandidates.empty() && !exactCommonEnglish) {
+            groupedSpellCandidates.empty() && !exactCommonEnglish &&
+            codeCandidates.empty()) {
             break;
         }
 
@@ -1901,6 +1959,11 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         candidateList->setPageSize(*config_.pageSize);
         candidateList->setCursorPositionAfterPaging(
             CursorPositionAfterPaging::ResetToFirst);
+        for (const auto &word : codeCandidates) {
+            candidateList->append<LuaCandidateWord>(
+                this, context.size(), word, context.userInput(),
+                state->compactLayout_ && state->groupedInput_);
+        }
 
         std::unordered_map<std::string,
                            std::unique_ptr<PinyinAbstractCandidateWord>>
@@ -2143,7 +2206,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             pinyinCandidate->setPinyinInComment();
             const bool pinned = iter != customCandidateMap.end();
             if (!pinned) {
-                if (!state->compactLayout_ && !state->groupedInput_) {
+                if (!state->compactLayout_ && !state->groupedInput_ &&
+                    codeCandidates.empty()) {
                     pinyinCandidate->setAbbreviationHint(
                         context.isShuangpinAbbreviation(candidate),
                         context.isBestShuangpinAbbreviation(candidate));
@@ -2245,6 +2309,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     std::max<size_t>(*config_.nbest, *config_.pageSize) &&
                 imeapi()) {
                 extras.lua = luaCandidateTrigger(inputContext, candidateString);
+                std::erase_if(extras.lua, [&](const auto &word) {
+                    return codeCandidateSet.contains(word);
+                });
             }
 #else
             FCITX_UNUSED(candidate);
@@ -2263,6 +2330,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 CandidateExtras extras, bool foldSymbols, bool deferSymbols) {
                 // Candidate pointer shall still valid here.
                 auto *candidate = candidatePtr.get();
+                if (!codeCandidateSet.empty() &&
+                    codeCandidateSet.contains(candidate->text().toString())) {
+                    return;
+                }
                 candidateList->append(std::move(candidatePtr));
                 for (auto &extraCandidate : extras.lua) {
                     candidateList->append<LuaCandidateWord>(
@@ -2387,7 +2458,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             candidates.push_back(
                 std::make_unique<ShuangpinCorrectionCandidate>(
                     this, inputContext, *correction, context.userInput(),
-                    !learnedCorrection));
+                    !learnedCorrection && codeCandidates.empty()));
             extras.emplace_back();
             infos.push_back({utf8::length(correction->word) == 1
                                  ? CandidateKind::LooseSingle
@@ -2432,7 +2503,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             for (auto &placement : placements)
                 placement.index = base[placement.index];
         }
-        if (correction && !deferredCorrection) {
+        if (correction && !deferredCorrection && codeCandidates.empty()) {
             const auto head = std::ranges::find_if(
                 placements, [&](const auto &entry) {
                     return entry.index != correctionIndex;
@@ -2455,8 +2526,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                             std::move(extras[index]), foldSymbols,
                             deferSymbols);
         }
+        const auto deferredStart = std::max(frontSize, codeCandidates.size());
         auto symbolIndex =
-            std::min<size_t>(frontSize, candidateList->totalSize());
+            std::min<size_t>(deferredStart, candidateList->totalSize());
         for (auto &symbol : deferredSymbols) {
             candidateList->insert(symbolIndex++, std::move(symbol));
         }
@@ -2464,7 +2536,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             candidateList->insert(
                 afterLegalCorrection
                     ? candidateList->totalSize()
-                    : std::min<size_t>(frontSize, candidateList->totalSize()),
+                    : std::min<size_t>(deferredStart, candidateList->totalSize()),
                 std::make_unique<ShuangpinCorrectionCandidate>(
                     this, inputContext, std::move(*correction),
                     context.userInput(), false, true));

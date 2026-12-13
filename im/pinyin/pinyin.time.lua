@@ -76,6 +76,50 @@ local function normalize_time(h, m)
     return string.format("%02d:%02d", h, m)
 end
 
+local function period(hour)
+    if hour < 1 then return "午夜 " end
+    if hour < 6 then return "凌晨 " end
+    if hour < 8 then return "早上 " end
+    if hour < 12 then return "上午 " end
+    if hour < 13 then return "中午 " end
+    if hour < 18 then return "下午 " end
+    return "夜晚 "
+end
+
+local function current_time()
+    local mask, prefix, order = "111000000", false, nil
+    if ime.datetime_options then mask, prefix, order = ime.datetime_options() end
+    local t = os.date("*t", os.time())
+    local h, m, s = t.hour, t.min, t.sec
+    local short = (h + 11) % 12 + 1
+    local ampm = h < 12 and "AM" or "PM"
+    local label = prefix and period(h) or ""
+    local hour = prefix and short or h
+    local hh = label .. (prefix and tostring(short) or string.format("%02d", h))
+    local values = {}
+    local function enabled(i) return mask:sub(i, i) == "1" end
+    if enabled(1) then values[1] = string.format("%s:%02d", hh, m) end
+    if enabled(2) then values[2] = label .. get_chinese_time(hour, m, false) end
+    if enabled(3) then values[3] = label .. get_chinese_time(hour, m, true) end
+    if enabled(4) then values[4] = string.format("%d:%02d %s", short, m, ampm) end
+    if enabled(5) then values[5] = string.format("%d:%02d:%02d %s", short, m, s, ampm) end
+    if enabled(6) then values[6] = string.format("%s:%02d:%02d", hh, m, s) end
+    if enabled(7) then values[7] = string.format("%s点%02d分", hh, m) end
+    if enabled(8) then values[8] = string.format("%s点%02d分%02d秒", hh, m, s) end
+    if enabled(9) then values[9] = string.format("%s时%02d分%02d秒", hh, m, s) end
+    -- Mask positions stay fixed. Keep the first occurrence in the user's order.
+    local result, seen = {}, {}
+    order = order or "012345678"
+    for i = 1, #order do
+        local value = values[tonumber(order:sub(i, i), 16) + 1]
+        if value and not seen[value] then
+            seen[value] = true
+            result[#result + 1] = value
+        end
+    end
+    return result
+end
+
 local function decimal(value)
     for i = 1, #value do
         local byte = value:byte(i)
@@ -89,14 +133,11 @@ function pinyin_get_time(input)
         return nil
     end
 
-    local now = input
-    if #input == 0 then
-        now = os.date("%H:%M")
-    end
-    local split = now:find(":", 1, true)
+    if #input == 0 then return current_time() end
+    local split = input:find(":", 1, true)
     if not split then return nil end
-    local hour = decimal(now:sub(1, split - 1))
-    local minute = decimal(now:sub(split + 1))
+    local hour = decimal(input:sub(1, split - 1))
+    local minute = decimal(input:sub(split + 1))
     _verify_time(hour, minute)
     return {
         normalize_time(hour, minute),

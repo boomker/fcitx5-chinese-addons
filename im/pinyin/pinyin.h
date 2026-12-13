@@ -675,7 +675,8 @@ private:
 
 #ifdef FCITX_HAS_LUA
     std::vector<std::string>
-    luaCandidateTrigger(InputContext *ic, const std::string &candidateString);
+    luaCandidateTrigger(InputContext *ic, const std::string &candidateString,
+                        const char *function = "candidateTrigger");
 #endif
     void loadBuiltInDict();
     void loadExtraDict();

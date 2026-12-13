@@ -159,14 +159,18 @@ private:
 class LuaCandidateWord : public CandidateWord {
 public:
     LuaCandidateWord(PinyinEngine *engine, size_t selectLength,
-                     std::string word);
+                     std::string word, std::string input = {},
+                     bool groupedCode = false);
 
     void select(InputContext *inputContext) const override;
+    bool isCodeTrigger() const { return !input_.empty(); }
 
 private:
     PinyinEngine *engine_;
     size_t selectLength_ = 0;
     std::string word_;
+    std::string input_;
+    bool groupedCode_ = false;
 };
 
 class SymbolCandidateWord : public CandidateWord,

@@ -167,13 +167,15 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             const auto *pinyin = dynamic_cast<const PinyinAbstractCandidateWord *>(word);
             const auto *spell = dynamic_cast<const SpellCandidateWord *>(word);
             const auto *completion = dynamic_cast<const PinyinCandidateWord *>(word);
-            rootInfos.push_back({pinyin && (pinyin->isCustomPhrase() ||
-                                           pinyin->isPreferredFallback()),
+            const auto *lua = dynamic_cast<const LuaCandidateWord *>(word);
+            rootInfos.push_back({(lua && lua->isCodeTrigger()) ||
+                                 (pinyin && (pinyin->isCustomPhrase() ||
+                                           pinyin->isPreferredFallback())),
                                  word->isAbbreviation(), word->isBestAbbreviation(),
                                  word->isFallback(), word->isDeferredFallback(),
                                  spell && spell->isRareEnglish(),
                                  completion && completion->isRareCompletion(),
-                                 dynamic_cast<const LuaCandidateWord *>(word) != nullptr});
+                                 lua != nullptr});
         }
         auto plan = abbreviationFirstPageOrder(rootInfos, pageSize_);
         if (pageSize_ > 1) {
@@ -300,13 +302,15 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             const auto *pinyin = dynamic_cast<const PinyinAbstractCandidateWord *>(word);
             const auto *spell = dynamic_cast<const SpellCandidateWord *>(word);
             const auto *completion = dynamic_cast<const PinyinCandidateWord *>(word);
+            const auto *lua = dynamic_cast<const LuaCandidateWord *>(word);
             const auto *source = word->sourceCandidate();
             const bool deferredSource = source &&
                 ((source->isAbbreviation() && !source->isBestAbbreviation()) ||
                  source->isDeferredFallback());
             infos.push_back(
-                {pinyin && (pinyin->isCustomPhrase() ||
-                            pinyin->isPreferredFallback()),
+                {(lua && lua->isCodeTrigger()) ||
+                     (pinyin && (pinyin->isCustomPhrase() ||
+                                 pinyin->isPreferredFallback())),
                  word->isAbbreviation(), word->isBestAbbreviation(),
                  word->isFallback(),
                  word->isDeferredFallback() || deferredSource ||
@@ -314,7 +318,7 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
                       (word != firstSymbol || !plannedRoots.contains(source))),
                  spell && spell->isRareEnglish(),
                  completion && completion->isRareCompletion(),
-                 dynamic_cast<const LuaCandidateWord *>(word) != nullptr});
+                 lua != nullptr});
         }
         auto mapping = abbreviationFirstPageOrder(infos, firstPageLength_);
         if (planFirstPage && plannedSymbolSource) {

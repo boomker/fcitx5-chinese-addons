@@ -245,13 +245,31 @@ void ForgetCandidateWord::select(InputContext *inputContext) const {
 }
 
 LuaCandidateWord::LuaCandidateWord(PinyinEngine *engine, size_t selectLength,
-                                   std::string word)
-    : engine_(engine), selectLength_(selectLength), word_(std::move(word)) {
+                                   std::string word, std::string input,
+                                   bool groupedCode)
+    : engine_(engine), selectLength_(selectLength), word_(std::move(word)),
+      input_(std::move(input)), groupedCode_(groupedCode) {
     setText(Text(word_));
 }
 
 void LuaCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
+    if (isCodeTrigger()) {
+        if ((groupedCode_ ? (!state->groupedInput_ || !state->compactLayout_)
+                          : (state->groupedInput_ || state->compactLayout_)) ||
+            !state->literalInput_.empty() || state->context_.selectedLength() ||
+            state->context_.cursor() != state->context_.size() ||
+            state->context_.hasSelectedSyllable(0, state->context_.size()) ||
+            state->context_.userInput() != input_) {
+            return;
+        }
+        // A raw-code result consumes the entire composition without learning
+        // a fabricated Chinese reading or leaving an undecoded suffix behind.
+        const auto word = word_;
+        inputContext->commitString(word);
+        engine_->doReset(inputContext);
+        return;
+    }
     auto segmentLength =
         state->context_.size() - state->context_.selectedLength();
     segmentLength = std::min(segmentLength, selectLength_);

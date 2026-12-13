@@ -45,6 +45,11 @@
 #include <utility>
 #include <vector>
 
+#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+#include <fcitx/addonfactory.h>
+#include <luaaddon_public.h>
+#endif
+
 using namespace fcitx;
 
 namespace {
@@ -1394,6 +1399,138 @@ std::vector<std::string> allCandidateTexts(InputContext *ic) {
     return texts;
 }
 
+#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+// Stand in for Android's restricted imeapi loader, including duplicate results
+// from the original Chinese trigger and a third-party candidate callback.
+class LuaAddon : public AddonInstance {
+public:
+    std::string lastCode;
+    RawConfig invokeLuaFunction(InputContext *, const std::string &name,
+                                const RawConfig &arg) {
+        RawConfig result;
+        if (name == "androidCodeTrigger") {
+            lastCode = arg.value();
+            if (lastCode == "orq" || lastCode == "osj" || lastCode == "ots" ||
+                lastCode == "ni" || lastCode == "hao" || lastCode == "irq" ||
+                lastCode == "wsm") {
+                result["Length"] = "4";
+                result["0"] = "date-1";
+                result["1"] = "date-2";
+                result["2"] = "date-1";
+                result["3"] = "date-3";
+            }
+        } else if (name == "candidateTrigger" && arg.value() == "你") {
+            result["Length"] = "2";
+            result["0"] = "date-2";
+            result["1"] = "other-plugin";
+        }
+        return result;
+    }
+    FCITX_ADDON_EXPORT_FUNCTION(LuaAddon, invokeLuaFunction);
+};
+
+struct LuaFactory : AddonFactory {
+    AddonInstance *create(AddonManager *) override { return new LuaAddon; }
+};
+
+void testLuaCodeTrigger(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        auto *addon = instance->addonManager().addon("pinyin");
+        auto *lua = static_cast<LuaAddon *>(instance->addonManager().addon("imeapi"));
+        FCITX_ASSERT(lua);
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>("lua-code");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        auto *state = ic->propertyAs<PinyinState>("pinyinState");
+        const auto key = [&](KeySym sym) {
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key(sym), false);
+        };
+        const auto type = [&](std::string_view text) {
+            for (const char ch : text) key(static_cast<KeySym>(ch));
+        };
+        const auto swipe = [&](std::string_view text) {
+            for (const char ch : text) {
+                sendGroupedProtocol(frontend, ic, 0x0200e500 + (ch - 'a'));
+            }
+        };
+        const auto checkFront = [&] {
+            const auto list = ic->inputPanel().candidateList();
+            FCITX_ASSERT(list && list->size() >= 3);
+            const auto texts = allCandidateTexts(ic);
+            for (int i = 0; i < 3; ++i) {
+                const auto text = "date-" + std::to_string(i + 1);
+                FCITX_ASSERT(texts[i] == text && std::ranges::count(texts, text) == 1);
+                FCITX_ASSERT(list->candidate(i).text().toString() == text);
+                FCITX_ASSERT(addon->call<IPinyinEngine::candidateIsLua>(&list->candidate(i)));
+            }
+        };
+        const auto checkAbsent = [&] {
+            FCITX_ASSERT(!ic->inputPanel().candidateList() || findCandidate(ic, "date-1") < 0);
+        };
+        for (const std::string_view profile : {"", "Xiaohe", "MS"}) {
+            if (profile.empty()) instance->setCurrentInputMethod(ic, "pinyin", true);
+            else configureGroupedShuangpin(instance, ic, profile);
+            for (const auto *code : {"orq", "osj", "ots", "ni"}) {
+                type(code);
+                FCITX_ASSERT(lua->lastCode == code)
+                    << profile << " expected=" << code << " got=" << lua->lastCode;
+                checkFront();
+                if (std::string_view(code) == "ni") {
+                    FCITX_ASSERT(findCandidate(ic, "你") >= 3);
+                    FCITX_ASSERT(findCandidate(ic, "other-plugin") > 3);
+                }
+                key(FcitxKey_x);
+                checkAbsent();
+                key(FcitxKey_Left);
+                checkAbsent();
+                key(FcitxKey_End);
+                key(FcitxKey_BackSpace);
+                checkFront();
+                frontend->call<ITestFrontend::pushCommitExpectation>("date-2");
+                findAndSelectCandidate(ic, "date-2");
+                FCITX_ASSERT(state->context_.empty() && ic->inputPanel().clientPreedit().empty());
+                FCITX_ASSERT(!ic->inputPanel().candidateList());
+            }
+            for (const auto *text : {"or", "xorq", "o'rq", "oRq"}) {
+                type(text);
+                checkAbsent();
+                ic->reset();
+            }
+            if (profile.empty()) {
+                type("nihao");
+                findAndSelectCandidate(ic, "你");
+                checkAbsent();
+            } else {
+                type("wsm");
+                checkFront();
+                ic->reset();
+                lua->lastCode.clear();
+                sendGroupedInput(frontend, ic, "orq");
+                FCITX_ASSERT(lua->lastCode.empty());
+                checkAbsent();
+                ic->reset();
+                lua->lastCode.clear();
+                swipe("or");
+                sendGroupedInput(frontend, ic, "q");
+                FCITX_ASSERT(lua->lastCode == "orq") << lua->lastCode;
+                checkFront();
+                frontend->call<ITestFrontend::pushCommitExpectation>("date-1");
+                findAndSelectCandidate(ic, "date-1");
+                FCITX_ASSERT(state->context_.empty());
+                FCITX_ASSERT(!ic->inputPanel().candidateList());
+                // Reset clears the composition, but the compact layout stays
+                // active until the frontend explicitly switches back to 26 keys.
+                ic->reset();
+                sendGroupedProtocol(frontend, ic, 0x0200e100);
+                FCITX_ASSERT(!state->compactLayout_ && !state->groupedInput_);
+            }
+            ic->reset();
+        }
+    });
+}
+#endif
+
 bool hasAdjacentSymbols(const std::vector<std::string> &texts) {
     for (size_t i = 1; i < texts.size(); i++) {
         if (candidateShape(texts[i - 1]) == CandidateShape::Symbol &&
@@ -2206,20 +2343,42 @@ int main(int argc, char **testArgs) {
         argc > 1 && std::string_view(testArgs[1]) == "--grouped-shuangpin";
     const bool pinyinAnnotationOnly =
         argc > 1 && std::string_view(testArgs[1]) == "--pinyin-annotation";
-    setupTestingEnvironment(
-        TESTING_BINARY_DIR, {"bin"},
-        {TESTING_BINARY_DIR "/test", TESTING_BINARY_DIR "/im",
-         TESTING_BINARY_DIR "/modules", TESTING_SOURCE_DIR "/modules",
-         // For pinyin/symbols.
-         TESTING_SOURCE_DIR "/im", StandardPaths::fcitxPath("pkgdatadir")});
+    std::vector<std::string> dataDirs{
+        TESTING_BINARY_DIR "/test", TESTING_BINARY_DIR "/im",
+        TESTING_BINARY_DIR "/modules", TESTING_SOURCE_DIR "/modules",
+        // For pinyin/symbols.
+        TESTING_SOURCE_DIR "/im", StandardPaths::fcitxPath("pkgdatadir")};
     // fcitx::Log::setLogRule("default=5,table=5,libime-table=5");
     char arg0[] = "testpinyin";
     char arg1[] = "--disable=all";
     char arg2[] = "--enable=testim,testfrontend,pinyin,punctuation,"
                   "pinyinhelper,spell,quickphrase";
     char *argv[] = {arg0, arg1, arg2};
+#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+    const bool codeOnly =
+        argc > 1 && std::string_view(testArgs[1]) == "--lua-code-trigger";
+    char withLua[] = "--enable=testim,testfrontend,pinyin,punctuation,"
+                     "pinyinhelper,spell,quickphrase,imeapi";
+    if (codeOnly) {
+        dataDirs.insert(dataDirs.begin(), TESTING_SOURCE_DIR "/test/luacode");
+        argv[2] = withLua;
+    }
+    LuaFactory factory;
+    StaticAddonRegistry registry{{"imeapi", &factory}};
+#endif
+    setupTestingEnvironment(TESTING_BINARY_DIR, {"bin"}, dataDirs);
     fcitx::Log::setLogRule("default=5,pinyin=5,*=5");
     Instance instance(FCITX_ARRAY_SIZE(argv), argv);
+#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+    if (codeOnly) {
+        instance.addonManager().registerDefaultLoader(&registry);
+        setup(&instance);
+        testLuaCodeTrigger(&instance);
+        instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
+        instance.exec();
+        return 0;
+    }
+#endif
     instance.addonManager().registerDefaultLoader(nullptr);
     setup(&instance);
     if (pinyinAnnotationOnly) {

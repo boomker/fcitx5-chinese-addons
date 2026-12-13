@@ -99,6 +99,60 @@ local function normalize_date(y, m, d)
     return string.format("%d-%02d-%02d", y, m, d)
 end
 
+local months = {"January", "February", "March", "April", "May", "June",
+                "July", "August", "September", "October", "November", "December"}
+local suffixes = {"st", "nd", "rd"}
+
+local function current_date()
+    local mask, _, order = "111000000000", false, nil
+    if ime.datetime_options then mask, _, order = ime.datetime_options() end
+    local instant = os.time()
+    local t = os.date("*t", instant)
+    local y, m, d = t.year, t.month, t.day
+    local values = {}
+    local function enabled(i) return mask:sub(i, i) == "1" end
+    if enabled(1) then values[1] = normalize_date(y, m, d) end
+    if enabled(2) then values[2] = get_chinese_date(y, m, d, false) end
+    if enabled(3) then values[3] = get_chinese_date(y, m, d, true) end
+    if enabled(4) then values[4] = string.format("%04d年%02d月%02d日", y, m, d) end
+    if enabled(5) then values[5] = string.format("%04d/%02d/%02d", y, m, d) end
+    if enabled(6) then values[6] = string.format("%04d.%02d.%02d", y, m, d) end
+    if enabled(7) then
+        values[7] = string.format("%04d.%02d.%02d %02d:%02d:%02d", y, m, d, t.hour, t.min, t.sec)
+    end
+    if enabled(8) or enabled(9) or enabled(10) then
+        local suffix = (d < 11 or d > 13) and suffixes[d % 10] or "th"
+        local day = string.format("%02d%s", d, suffix)
+        local month = months[m]
+        if enabled(8) then values[8] = month:sub(1, 3) .. " " .. day .. ", " .. y end
+        if enabled(9) then values[9] = day .. " " .. month .. ", " .. y end
+        if enabled(10) then values[10] = month .. " " .. day .. ", " .. y end
+    end
+    if enabled(11) then
+        local zone = os.date("%z", instant)
+        if zone == "+0000" or zone == "-0000" then
+            zone = "Z"
+        else
+            zone = zone:sub(1, 3) .. ":" .. zone:sub(4)
+        end
+        values[11] = string.format("%04d-%02d-%02dT%02d:%02d:%02d%s", y, m, d, t.hour, t.min, t.sec, zone)
+    end
+    if enabled(12) then
+        values[12] = string.format("%04d年%02d月%02d日 %02d点%02d分%02d秒", y, m, d, t.hour, t.min, t.sec)
+    end
+    -- Mask positions stay fixed. Keep the first occurrence in the user's order.
+    local result, seen = {}, {}
+    order = order or "0123456789ab"
+    for i = 1, #order do
+        local value = values[tonumber(order:sub(i, i), 16) + 1]
+        if value and not seen[value] then
+            seen[value] = true
+            result[#result + 1] = value
+        end
+    end
+    return result
+end
+
 local function decimal(value)
     for i = 1, #value do
         local byte = value:byte(i)
@@ -112,16 +166,13 @@ function pinyin_get_date(input)
         return nil
     end
 
-    local now = input
-    if #input == 0 then
-        now = os.date("%Y-%m-%d")
-    end
-    local first = now:find("-", 1, true)
-    local second = first and now:find("-", first + 1, true)
+    if #input == 0 then return current_date() end
+    local first = input:find("-", 1, true)
+    local second = first and input:find("-", first + 1, true)
     if not second then return nil end
-    local year = decimal(now:sub(1, first - 1))
-    local month = decimal(now:sub(first + 1, second - 1))
-    local day = decimal(now:sub(second + 1))
+    local year = decimal(input:sub(1, first - 1))
+    local month = decimal(input:sub(first + 1, second - 1))
+    local day = decimal(input:sub(second + 1))
     _verify_date_with_year(year, month, day)
     return {
         normalize_date(year, month, day),
