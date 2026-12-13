@@ -47,7 +47,7 @@ find_program(PINYIN_LUA_EXECUTABLE NAMES lua lua5.4 lua5.3 lua5.2 lua5.1 luajit
 if(PINYIN_LUA_EXECUTABLE)
     add_test(NAME testpinyinlua COMMAND "${PINYIN_LUA_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/testpinyinlua.lua"
-             "${PROJECT_SOURCE_DIR}/im/pinyin/pinyin.lua")
+             "${PROJECT_SOURCE_DIR}/im/pinyin")
 else()
     message(STATUS "Lua interpreter not found; skipping testpinyinlua")
 endif()
