@@ -1349,17 +1349,17 @@ void PinyinEngine::prepareShuangpinSelection(InputContext *inputContext,
     auto *state = inputContext->propertyFor(&factory_);
     state->pendingShuangpinSelection_.reset();
     const auto &context = state->context_;
-    if (!shouldLearn(inputContext) || state->compactLayout_ ||
-        state->groupedInput_ || !context.useShuangpin() ||
+    const bool groupedInput = state->groupedInput_;
+    if (!shouldLearn(inputContext) || !context.useShuangpin() ||
         !context.shuangpinProfile() ||
         selectLength != context.size() - context.selectedLength() ||
-        state->shuangpinCorrectionScope_.empty()) {
+        (!groupedInput && state->shuangpinCorrectionScope_.empty())) {
         return;
     }
     const auto scope = shuangpinSelectionScope(
         *context.shuangpinProfile(),
         std::string_view(context.userInput()).substr(context.selectedLength()));
-    if (scope != state->shuangpinCorrectionScope_) {
+    if (!groupedInput && scope != state->shuangpinCorrectionScope_) {
         return;
     }
     state->pendingShuangpinSelection_ = PinyinState::ShuangpinSelection{
@@ -1790,8 +1790,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         auto previousEnglish =
             std::exchange(state->lastEnglishCommit_, std::string{});
         if (shouldLearn(inputContext)) {
-            if (choice && !state->compactLayout_ && !state->groupedInput_ &&
-                context.userInput() == choice->input &&
+            if (choice && context.userInput() == choice->input &&
                 sentence == choice->prefix + choice->word &&
                 context.useShuangpin() && context.shuangpinProfile() &&
                 choice->scope == shuangpinSelectionScope(
@@ -2426,10 +2425,13 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         auto placements =
             twoKey ? balanceTwoKeyCandidates(infos, {.frontSize = frontSize})
                    : arrangeCandidates(infos, frontSize);
-        const auto scope =
-            correction ? shuangpinSelectionScope(*context.shuangpinProfile(),
-                                                 pyBeforeCursor)
-                       : std::string();
+        const bool rankLearnedShuangpinSelections =
+            correction.has_value() || state->groupedInput_;
+        const auto scope = rankLearnedShuangpinSelections &&
+                                   context.shuangpinProfile()
+                               ? shuangpinSelectionScope(
+                                     *context.shuangpinProfile(), pyBeforeCursor)
+                               : std::string();
         const auto correctionPlacement = shuangpinCorrectionPlacement(
             shuangpinHistory_, shuangpinPlacements_, scope);
         const bool learnedCorrection =
@@ -2466,7 +2468,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                              0, false});
             placements.insert(position, {correctionIndex, false, false});
         }
-        if (correction && hasShuangpinSelections(shuangpinHistory_, scope)) {
+        if (rankLearnedShuangpinSelections &&
+            hasShuangpinSelections(shuangpinHistory_, scope)) {
             // Rank roots before adding their Lua/symbol children. User-pinned
             // slots retain their positions; ties retain the balanced base
             // order. A manual correction placement retains legal preferences.
