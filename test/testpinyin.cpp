@@ -206,6 +206,41 @@ void testBasic(Instance *instance) {
     });
 }
 
+void testPinyinCandidateOptionActions(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *testfrontend = instance->addonManager().addon("testfrontend");
+        auto uuid =
+            testfrontend->call<ITestFrontend::createInputContext>("testapp");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        FCITX_ASSERT(ic);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+
+        auto *entry = instance->inputMethodEntry(ic);
+        auto *engine = instance->inputMethodEngine(ic);
+        FCITX_ASSERT(entry);
+        FCITX_ASSERT(engine);
+        RawConfig saved;
+        engine->getConfigForInputMethod(*entry)->save(saved);
+
+        const std::array<std::string_view, 3> actionNames = {
+            "pinyin-english", "pinyin-symbols", "pinyin-extb"};
+        for (const auto actionName : actionNames) {
+            auto *action = instance->userInterfaceManager().lookupAction(
+                std::string(actionName));
+            FCITX_ASSERT(action);
+            FCITX_ASSERT(action->isParent(&ic->statusArea()));
+            const auto before = action->icon(ic);
+            action->activate(ic);
+            FCITX_ASSERT(action->icon(ic) != before);
+            action->activate(ic);
+            FCITX_ASSERT(action->icon(ic) == before);
+        }
+
+        engine->setConfigForInputMethod(*entry, saved);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+    });
+}
+
 void testSelectByChar(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
         auto *testfrontend = instance->addonManager().addon("testfrontend");
@@ -2453,6 +2488,7 @@ int main(int argc, char **testArgs) {
         return 0;
     }
     testBasic(&instance);
+    testPinyinCandidateOptionActions(&instance);
     testSelectByChar(&instance);
     testUppercase(&instance);
     testGroupedShuangpinSchemes(&instance);

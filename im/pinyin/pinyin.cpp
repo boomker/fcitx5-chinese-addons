@@ -2806,6 +2806,60 @@ PinyinEngine::PinyinEngine(Instance *instance)
         });
     instance_->userInterfaceManager().registerAction("pinyin-prediction",
                                                      &predictionAction_);
+
+    auto toggleCandidateOption = [this](InputContext *ic, auto member) {
+        std::string activeName;
+        auto *perIm = activePerImConfig(&activeName);
+        auto *target = perIm ? perIm : &globalConfig_;
+        auto &option = (target->*member);
+        option.setValue(!*option);
+        if (perIm) {
+            safeSaveAsIni(*perIm, StandardPathsType::PkgConfig,
+                          perImConfigPath(activeName));
+        } else {
+            safeSaveAsIni(globalConfig_, "conf/pinyin.conf");
+        }
+        config_ = *target;
+        applyImeRuntime();
+        if (*config_.spellEnabled) {
+            spell();
+        }
+        applyPredictionActionState(ic);
+        if (ic) {
+            updateUI(ic);
+        }
+    };
+
+    spellAction_.setShortText(_("Show English Candidates"));
+    spellAction_.setLongText(_("Show English Candidates"));
+    spellAction_.connect<SimpleAction::Activated>(
+        [toggleCandidateOption](InputContext *ic) {
+            toggleCandidateOption(ic, &PinyinEngineConfig::spellEnabled);
+        });
+    instance_->userInterfaceManager().registerAction("pinyin-english",
+                                                     &spellAction_);
+
+    symbolsAction_.setShortText(_("Show symbol candidates"));
+    symbolsAction_.setLongText(_("Show symbol candidates"));
+    symbolsAction_.connect<SimpleAction::Activated>(
+        [toggleCandidateOption](InputContext *ic) {
+            toggleCandidateOption(ic, &PinyinEngineConfig::symbolsEnabled);
+        });
+    instance_->userInterfaceManager().registerAction("pinyin-symbols",
+                                                     &symbolsAction_);
+
+    extBAction_.setShortText(
+        _("Enable more Characters after Unicode CJK Extension B"));
+    extBAction_.setLongText(
+        _("Enable more Characters after Unicode CJK Extension B"));
+    extBAction_.connect<SimpleAction::Activated>(
+        [toggleCandidateOption](InputContext *ic) {
+            toggleCandidateOption(ic, &PinyinEngineConfig::extBEnabled);
+        });
+    instance_->userInterfaceManager().registerAction("pinyin-extb",
+                                                     &extBAction_);
+    applyCandidateActionState(nullptr);
+
     event_ = instance_->watchEvent(
         EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod,
         [this](Event &event) {
@@ -3278,6 +3332,22 @@ void PinyinEngine::applyPredictionActionState(InputContext *inputContext) {
     if (inputContext) {
         predictionAction_.update(inputContext);
     }
+    applyCandidateActionState(inputContext);
+}
+
+void PinyinEngine::applyCandidateActionState(InputContext *inputContext) {
+    spellAction_.setIcon(*config_.spellEnabled ? "fcitx-pinyin-english-active"
+                                               : "fcitx-pinyin-english-inactive");
+    symbolsAction_.setIcon(*config_.symbolsEnabled
+                               ? "fcitx-pinyin-symbols-active"
+                               : "fcitx-pinyin-symbols-inactive");
+    extBAction_.setIcon(*config_.extBEnabled ? "fcitx-pinyin-extb-active"
+                                            : "fcitx-pinyin-extb-inactive");
+    if (inputContext) {
+        spellAction_.update(inputContext);
+        symbolsAction_.update(inputContext);
+        extBAction_.update(inputContext);
+    }
 }
 
 void PinyinEngine::applyActiveEntryConfig(const InputMethodEntry &entry) {
@@ -3359,8 +3429,11 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
                                                  action);
         }
     }
-    inputContext->statusArea().addAction(StatusGroup::InputMethod,
-                                         &predictionAction_);
+    for (auto *action : {&spellAction_, &symbolsAction_, &extBAction_,
+                         &predictionAction_}) {
+        inputContext->statusArea().addAction(StatusGroup::InputMethod,
+                                             action);
+    }
     applyPredictionActionState(inputContext);
     auto *state = inputContext->propertyFor(&factory_);
     state->context_.setUseShuangpin(isShuangpinEntry(entry));

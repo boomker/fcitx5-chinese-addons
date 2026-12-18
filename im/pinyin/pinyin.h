@@ -649,6 +649,8 @@ private:
     void applyActiveEntryConfig(const InputMethodEntry &entry);
     // Refreshes predictionAction_ short text/icon from current config_.
     void applyPredictionActionState(InputContext *inputContext);
+    // Refreshes candidate source toggle actions from current config_.
+    void applyCandidateActionState(InputContext *inputContext);
     // The entry of the most recently active input context, may be null.
     const InputMethodEntry *activeInputMethodEntry() const;
     // The per-IM config of the active input method iff it is a pinyin or
@@ -702,6 +704,9 @@ private:
     KeyList numpadSelectionKeys_;
     FactoryFor<PinyinState> factory_;
     SimpleAction predictionAction_;
+    SimpleAction spellAction_;
+    SimpleAction symbolsAction_;
+    SimpleAction extBAction_;
     libime::PinyinPrediction prediction_;
     std::unique_ptr<EventSource> deferEvent_;
     std::unique_ptr<EventSource> deferredPreload_;
