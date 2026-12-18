@@ -957,8 +957,11 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
                 prefix.size() + context.cursor() - context.selectedLength()};
         }
         if (!state->groupedInput_) {
-            return context.preeditWithCursor(context.ime()->preeditMode(),
-                                             shownSyllables);
+            return context.preeditWithCursor(
+                *config_.showActualPinyinInPreedit
+                    ? libime::PinyinPreeditMode::Pinyin
+                    : libime::PinyinPreeditMode::RawText,
+                shownSyllables);
         }
     }
     const auto input = std::string_view(context.userInput());
@@ -2820,7 +2823,12 @@ PinyinEngine::PinyinEngine(Instance *instance)
             safeSaveAsIni(globalConfig_, "conf/pinyin.conf");
         }
         config_ = *target;
-        applyImeRuntime();
+        // Candidate and display toggles can reuse the active composition.
+        // Dictionary toggles still need the decoder's runtime reset.
+        if (member == &PinyinEngineConfig::extBEnabled) {
+            applyImeRuntime();
+            applyCurrentShuangpinProfile();
+        }
         if (*config_.spellEnabled) {
             spell();
         }
@@ -2847,6 +2855,25 @@ PinyinEngine::PinyinEngine(Instance *instance)
         });
     instance_->userInterfaceManager().registerAction("pinyin-symbols",
                                                      &symbolsAction_);
+
+    foldSymbolsAction_.setShortText(_("Fold emoji"));
+    foldSymbolsAction_.setLongText(_("Fold emoji"));
+    foldSymbolsAction_.connect<SimpleAction::Activated>(
+        [toggleCandidateOption](InputContext *ic) {
+            toggleCandidateOption(ic, &PinyinEngineConfig::foldSymbolCandidates);
+        });
+    instance_->userInterfaceManager().registerAction("pinyin-fold-symbols",
+                                                     &foldSymbolsAction_);
+
+    fullPinyinAction_.setShortText(_("Show complete pinyin in preedit"));
+    fullPinyinAction_.setLongText(_("Show complete pinyin in preedit"));
+    fullPinyinAction_.connect<SimpleAction::Activated>(
+        [toggleCandidateOption](InputContext *ic) {
+            toggleCandidateOption(ic,
+                                  &PinyinEngineConfig::showActualPinyinInPreedit);
+        });
+    instance_->userInterfaceManager().registerAction("pinyin-full-pinyin",
+                                                     &fullPinyinAction_);
 
     extBAction_.setShortText(
         _("Enable more Characters after Unicode CJK Extension B"));
@@ -3341,11 +3368,19 @@ void PinyinEngine::applyCandidateActionState(InputContext *inputContext) {
     symbolsAction_.setIcon(*config_.symbolsEnabled
                                ? "fcitx-pinyin-symbols-active"
                                : "fcitx-pinyin-symbols-inactive");
+    foldSymbolsAction_.setIcon(*config_.foldSymbolCandidates
+                                  ? "fcitx-pinyin-fold-symbols-active"
+                                  : "fcitx-pinyin-fold-symbols-inactive");
+    fullPinyinAction_.setIcon(*config_.showActualPinyinInPreedit
+                                 ? "fcitx-pinyin-full-pinyin-active"
+                                 : "fcitx-pinyin-full-pinyin-inactive");
     extBAction_.setIcon(*config_.extBEnabled ? "fcitx-pinyin-extb-active"
                                             : "fcitx-pinyin-extb-inactive");
     if (inputContext) {
         spellAction_.update(inputContext);
         symbolsAction_.update(inputContext);
+        foldSymbolsAction_.update(inputContext);
+        fullPinyinAction_.update(inputContext);
         extBAction_.update(inputContext);
     }
 }
@@ -3429,8 +3464,8 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
                                                  action);
         }
     }
-    for (auto *action : {&spellAction_, &symbolsAction_, &extBAction_,
-                         &predictionAction_}) {
+    for (auto *action : {&spellAction_, &symbolsAction_, &foldSymbolsAction_,
+                         &fullPinyinAction_, &extBAction_, &predictionAction_}) {
         inputContext->statusArea().addAction(StatusGroup::InputMethod,
                                              action);
     }

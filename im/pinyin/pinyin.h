@@ -649,7 +649,7 @@ private:
     void applyActiveEntryConfig(const InputMethodEntry &entry);
     // Refreshes predictionAction_ short text/icon from current config_.
     void applyPredictionActionState(InputContext *inputContext);
-    // Refreshes candidate source toggle actions from current config_.
+    // Refreshes candidate and preedit toggle actions from current config_.
     void applyCandidateActionState(InputContext *inputContext);
     // The entry of the most recently active input context, may be null.
     const InputMethodEntry *activeInputMethodEntry() const;
@@ -706,6 +706,8 @@ private:
     SimpleAction predictionAction_;
     SimpleAction spellAction_;
     SimpleAction symbolsAction_;
+    SimpleAction foldSymbolsAction_;
+    SimpleAction fullPinyinAction_;
     SimpleAction extBAction_;
     libime::PinyinPrediction prediction_;
     std::unique_ptr<EventSource> deferEvent_;

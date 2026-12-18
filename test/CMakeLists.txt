@@ -42,6 +42,7 @@ if(TARGET chaizi-dict)
     add_dependencies(testpinyin chaizi-dict)
 endif()
 add_test(NAME testpinyin COMMAND testpinyin)
+add_test(NAME testpinyinstatusoptions COMMAND testpinyin --status-options)
 find_program(PINYIN_LUA_EXECUTABLE NAMES lua lua5.4 lua5.3 lua5.2 lua5.1 luajit
              NO_CMAKE_FIND_ROOT_PATH)
 if(PINYIN_LUA_EXECUTABLE)

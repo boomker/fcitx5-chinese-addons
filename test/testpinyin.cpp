@@ -33,6 +33,7 @@
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
+#include <fcitx/userinterfacemanager.h>
 #include <initializer_list>
 #include <libime/pinyin/shuangpinprofile.h>
 #include <iterator>
@@ -116,6 +117,8 @@ void setup(Instance *instance) {
             InputMethodGroupItem("pinyin"));
         defaultGroup.inputMethodList().push_back(
             InputMethodGroupItem("shuangpin"));
+        defaultGroup.inputMethodList().push_back(
+            InputMethodGroupItem("shuangpin-xiaohe"));
         defaultGroup.setDefaultInputMethod("");
         instance->inputMethodManager().setGroup(std::move(defaultGroup));
     });
@@ -213,6 +216,7 @@ void testPinyinCandidateOptionActions(Instance *instance) {
             testfrontend->call<ITestFrontend::createInputContext>("testapp");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
         FCITX_ASSERT(ic);
+        ic->focusIn();
         instance->setCurrentInputMethod(ic, "pinyin", true);
 
         auto *entry = instance->inputMethodEntry(ic);
@@ -221,10 +225,19 @@ void testPinyinCandidateOptionActions(Instance *instance) {
         FCITX_ASSERT(engine);
         RawConfig saved;
         engine->getConfigForInputMethod(*entry)->save(saved);
+        const auto *otherEntry =
+            instance->inputMethodManager().entry("shuangpin-xiaohe");
+        FCITX_ASSERT(otherEntry);
+        RawConfig otherSaved;
+        engine->getConfigForInputMethod(*otherEntry)->save(otherSaved);
 
-        const std::array<std::string_view, 3> actionNames = {
-            "pinyin-english", "pinyin-symbols", "pinyin-extb"};
-        for (const auto actionName : actionNames) {
+        const std::array options = {
+            std::pair{"pinyin-english", "SpellEnabled"},
+            std::pair{"pinyin-symbols", "SymbolsEnabled"},
+            std::pair{"pinyin-fold-symbols", "FoldSymbolCandidates"},
+            std::pair{"pinyin-full-pinyin", "PinyinInPreedit"},
+            std::pair{"pinyin-extb", "ExtBEnabled"}};
+        for (const auto &[actionName, optionName] : options) {
             auto *action = instance->userInterfaceManager().lookupAction(
                 std::string(actionName));
             FCITX_ASSERT(action);
@@ -232,12 +245,83 @@ void testPinyinCandidateOptionActions(Instance *instance) {
             const auto before = action->icon(ic);
             action->activate(ic);
             FCITX_ASSERT(action->icon(ic) != before);
+            RawConfig toggled;
+            engine->getConfigForInputMethod(*entry)->save(toggled);
+            FCITX_ASSERT(toggled.get(optionName)->value() !=
+                         saved.get(optionName)->value());
+            RawConfig other;
+            engine->getConfigForInputMethod(*otherEntry)->save(other);
+            FCITX_ASSERT(other.get(optionName)->value() ==
+                         otherSaved.get(optionName)->value());
             action->activate(ic);
             FCITX_ASSERT(action->icon(ic) == before);
+            RawConfig restored;
+            engine->getConfigForInputMethod(*entry)->save(restored);
+            FCITX_ASSERT(restored.get(optionName)->value() ==
+                         saved.get(optionName)->value());
         }
 
+        const auto type = [testfrontend, uuid](std::string_view keys) {
+            for (const char key : keys) {
+                testfrontend->call<ITestFrontend::keyEvent>(
+                    uuid, Key(static_cast<KeySym>(key)), false);
+            }
+        };
+        instance->setCurrentInputMethod(ic, "shuangpin-xiaohe", true);
+        const auto *shuangpinEntry = instance->inputMethodEntry(ic);
+        RawConfig savedShuangpin;
+        engine->getConfigForInputMethod(*shuangpinEntry)->save(savedShuangpin);
+        RawConfig shuangpin;
+        // The named entry must override the base profile on every toggle.
+        shuangpin.setValueByPath("ShuangpinProfile", "MS");
+        shuangpin.setValueByPath("PreeditMode", "Composing pinyin");
+        shuangpin.setValueByPath("PinyinInPreedit", "False");
+        engine->setConfigForInputMethod(*shuangpinEntry, shuangpin);
+        ic->setCapabilityFlags(CapabilityFlag::Preedit);
+        auto *fullPinyin =
+            instance->userInterfaceManager().lookupAction("pinyin-full-pinyin");
+        type("hc");
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "hc");
+        fullPinyin->activate(ic);
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "hao");
+        fullPinyin->activate(ic);
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "hc");
+        // The selected shuangpin profile must survive toggling a display option.
+        ic->reset();
+        type("hc");
+        fullPinyin->activate(ic);
+        FCITX_ASSERT(ic->inputPanel().clientPreedit().toString() == "hao");
+        ic->reset();
+        engine->setConfigForInputMethod(*shuangpinEntry, savedShuangpin);
+
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+        RawConfig symbols;
+        symbols.setValueByPath("SymbolsEnabled", "True");
+        symbols.setValueByPath("FoldSymbolCandidates", "False");
+        engine->setConfigForInputMethod(*entry, symbols);
+        type("kaishi");
+        const auto verifyFolded = [ic](bool expected) {
+            const auto index = findCandidateOrDie(ic, "▶️");
+            auto list = ic->inputPanel().candidateList();
+            const auto &head = list->toBulk()->candidateFromAll(index);
+            const auto actions = list->toActionable()->candidateActions(head);
+            const bool folded = std::any_of(
+                actions.begin(), actions.end(), [](const CandidateAction &action) {
+                    return action.icon() == "folded-symbol";
+                });
+            FCITX_ASSERT(folded == expected);
+        };
+        auto *foldSymbols =
+            instance->userInterfaceManager().lookupAction("pinyin-fold-symbols");
+        verifyFolded(false);
+        foldSymbols->activate(ic);
+        verifyFolded(true);
+        foldSymbols->activate(ic);
+        verifyFolded(false);
+        ic->reset();
         engine->setConfigForInputMethod(*entry, saved);
         instance->setCurrentInputMethod(ic, "pinyin", true);
+        ic->focusOut();
     });
 }
 
@@ -2417,6 +2501,8 @@ int main(int argc, char **testArgs) {
         argc > 1 && std::string_view(testArgs[1]) == "--grouped-shuangpin";
     const bool pinyinAnnotationOnly =
         argc > 1 && std::string_view(testArgs[1]) == "--pinyin-annotation";
+    const bool statusOptionsOnly =
+        argc > 1 && std::string_view(testArgs[1]) == "--status-options";
     std::vector<std::string> dataDirs{
         TESTING_BINARY_DIR "/test", TESTING_BINARY_DIR "/im",
         TESTING_BINARY_DIR "/modules", TESTING_SOURCE_DIR "/modules",
@@ -2455,6 +2541,12 @@ int main(int argc, char **testArgs) {
 #endif
     instance.addonManager().registerDefaultLoader(nullptr);
     setup(&instance);
+    if (statusOptionsOnly) {
+        testPinyinCandidateOptionActions(&instance);
+        instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
+        instance.exec();
+        return 0;
+    }
     if (pinyinAnnotationOnly) {
         testPinyinAnnotation(&instance);
         instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
