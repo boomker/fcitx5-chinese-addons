@@ -437,9 +437,9 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     const bool hasLua =
         std::ranges::any_of(candidates, &FirstPageCandidateInfo::luaCandidate);
     capacity = std::min(capacity, count);
-    // A one-slot Lua page keeps the engine's leading source (or a learned
-    // abbreviation already ranked first), instead of replacing it with a hint.
-    if (!capacity || (capacity == 1 && (candidates.front().fallback || hasLua)) ||
+    // A deferred head must go through placement even on a one-slot Lua page.
+    if (!capacity || (capacity == 1 && !candidates.front().deferredFallback &&
+                      (candidates.front().fallback || hasLua)) ||
         (!hasBest &&
          std::ranges::none_of(candidates,
                               &FirstPageCandidateInfo::deferredFallback)))

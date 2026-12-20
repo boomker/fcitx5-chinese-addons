@@ -463,6 +463,20 @@ void testAbbreviationPageOrder() {
 }
 
 void testLuaRunsKeepReservedCandidatesBeforeThem() {
+    // A Lua item later in the list must not leave a one-slot page empty
+    // when presentation skips a deferred head.
+    std::vector<FirstPageCandidateInfo> deferred(4);
+    deferred[0].deferredFallback = true;
+    deferred[2].abbreviation = deferred[2].bestAbbreviation = true;
+    deferred[3].luaCandidate = true;
+    const auto single = abbreviationFirstPageOrder(deferred, 1);
+    FCITX_ASSERT(single.firstPageSize == 1 && single.indices.front() == 1);
+    auto all = single.indices;
+    std::ranges::sort(all);
+    FCITX_ASSERT((all == std::vector<size_t>{0, 1, 2, 3}));
+    deferred[0].fixed = true;
+    FCITX_ASSERT(abbreviationFirstPageOrder(deferred, 1).indices.front() == 0);
+
     // Time stays ahead of an unlearned best abbreviation at every row width,
     // even when a single slot cannot accommodate both source and reservation.
     for (size_t luaCount = 1; luaCount <= 5; ++luaCount) {
