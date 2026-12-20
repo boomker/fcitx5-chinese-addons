@@ -787,6 +787,51 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
                 }
             }
         }
+        if (tailEnd > pending) {
+            const auto tail = input.substr(pending, tailEnd - pending);
+            const auto completeTail = [&]() {
+                std::vector<libime::PinyinSyllable> choices;
+                if (tail.find('\'') != std::string_view::npos) {
+                    return choices;
+                }
+                const auto matches =
+                    libime::PinyinEncoder::stringToSyllablesWithFuzzyFlags(
+                        tail, context.ime()->correctionProfile().get(),
+                        context.fuzzyFlags().unset(
+                            libime::PinyinFuzzyFlag::Correction));
+                for (const auto &[initial, finals] : matches) {
+                    for (const auto &[final, fuzzy] : finals) {
+                        if (final != libime::PinyinFinal::Invalid &&
+                            !libime::PinyinEncoder::isFinalLetter(final)) {
+                            choices.emplace_back(initial, final);
+                        }
+                    }
+                }
+                return choices;
+            }();
+            if (!completeTail.empty()) {
+                // The whole pending tail is one complete pinyin syllable.
+                // Candidate paths may also expose shorter dictionary splits
+                // such as "chu + a" for "chua". Keep alternatives for the
+                // parsed syllable range and suppress those inner suffixes.
+                std::erase_if(groups, [pending, tailEnd](const auto &group) {
+                    return group.first.second == tailEnd &&
+                           group.first.first != pending;
+                });
+                groups[{pending, tailEnd}] = completeTail;
+            } else {
+                // Do not offer an unfinished final initial as a confirmable
+                // full-pinyin syllable, for example the trailing h in "buh".
+                for (auto &[range, choices] : groups) {
+                    if (range.second == tailEnd) {
+                        std::erase_if(choices, [](const auto &syllable) {
+                            return syllable.final() ==
+                                   libime::PinyinFinal::Invalid;
+                        });
+                    }
+                }
+            }
+        }
     }
     std::optional<size_t> head;
     // Skip prefixes with no available actions and expose the first position
