@@ -1766,7 +1766,10 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         auto uuid = testfrontend->call<ITestFrontend::createInputContext>(
             "two-key-balance");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
-        FCITX_ASSERT(ic);
+        if (!ic) {
+            FCITX_FATAL() << "Missing two-key balance input context";
+            return;
+        }
         instance->setCurrentInputMethod(ic, "shuangpin", true);
         // Abbreviations from two keys on are what floods a syllable with
         // words. The defaults are restored at the end for the other tests.
@@ -1798,9 +1801,12 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         constexpr size_t frontSize = 5;
         const auto verifyPage = [ic](bool expectAbbreviation) {
             auto list = ic->inputPanel().candidateList();
-            auto *bulk = list->toBulk();
-            auto *pages = list->toPageable();
-            FCITX_ASSERT(bulk && pages);
+            auto *bulk = list ? list->toBulk() : nullptr;
+            auto *pages = list ? list->toPageable() : nullptr;
+            if (!bulk || !pages) {
+                FCITX_FATAL() << "Expected a bulk, pageable candidate list";
+                return std::vector<std::string>{};
+            }
             pages->setPage(0);
             size_t symbols = 0;
             size_t abbreviations = 0;

@@ -4817,8 +4817,11 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             const bool semicolon =
                 state->groupedInput_ &&
                 state->groupedSourceProfile_->validInput().contains(';');
+            // An interior insertion preserves the existing raw code and
+            // cursor instead of reinterpreting its ambiguous groups.
             startsGroupedEnglish =
                 state->groupedInput_ && index < 26 && selected == 0 &&
+                context.cursor() == context.size() &&
                 context.nextSyllableOffset() == selected && prefix.empty() &&
                 !context.hasSelectedSyllable(selected, context.size()) &&
                 !allRemaining.empty() &&
