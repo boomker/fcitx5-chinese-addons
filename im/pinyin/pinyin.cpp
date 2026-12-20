@@ -12,19 +12,20 @@
 // Use relative path so we don't need import export target.
 // We want to keep cloudpinyin logic but don't call it.
 #include "../../modules/cloudpinyin/cloudpinyin_public.h"
+#include "candidatepresentation.h"
 #include "config.h"
 #include "customphrase.h"
 #include "notifications_public.h"
 #include "pinyincandidate.h"
 #include "pinyinconfigmigration.h"
 #include "pinyinhelper_public.h"
+#include "pinyinlookup.h"
 #include "pinyinreadingdata.h"
 #include "punctuation_public.h"
 #include "shuangpincandidate.h"
 #include "spell_public.h"
 #include "standardhanzi.h"
 #include "workerthread.h"
-#include "candidatepresentation.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -32,8 +33,6 @@
 #include <cstdint>
 #include <ctime>
 #include <exception>
-#include <limits>
-#include <stdexcept>
 #include <fcitx-config/iniparser.h>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/capabilityflags.h>
@@ -89,6 +88,7 @@
 #include <libime/pinyin/pinyinime.h>
 #include <libime/pinyin/pinyinprediction.h>
 #include <libime/pinyin/shuangpinprofile.h>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
@@ -753,26 +753,77 @@ bool isBareInitial(const libime::PinyinContext &context,
                : keys <= libime::PinyinEncoder::initialToString(initial).size();
 }
 
+// Only share lookups within this candidate list. A later update may use
+// another dictionary or another set of input constraints.
+struct PhraseReadingCache {
+    AddonInstance *helper;
+    std::unique_ptr<PinyinLookup> &fallback;
+    std::unordered_map<uint32_t, std::vector<std::string>> readings;
+    std::unordered_map<std::string, bool> systemReadings;
+
+    const std::vector<std::string> &readingsFor(uint32_t character) {
+        auto [it, inserted] = readings.try_emplace(character);
+        auto &result = it->second;
+        if (!inserted) {
+            return result;
+        }
+        if (!helper) {
+            // The optional addon can be disabled. Read the same packaged
+            // table directly, once per engine, only in that configuration.
+            const bool firstUse = !fallback;
+            if (firstUse) {
+                fallback = std::make_unique<PinyinLookup>();
+            }
+            if (!fallback->load()) {
+                if (firstUse) {
+                    PINYIN_ERROR()
+                        << "Cannot filter phrase readings: "
+                           "pinyinhelper and py_table.mb unavailable";
+                }
+                return result;
+            }
+        }
+        const auto entries =
+            helper ? helper->call<IPinyinHelper::fullLookup>(character)
+                   : fallback->fullLookup(character);
+        for (const auto &entry : entries) {
+            auto plain = stringutils::replaceAll(std::get<1>(entry), "ü", "v");
+            if (std::ranges::find(result, plain) == result.end()) {
+                result.push_back(std::move(plain));
+            }
+        }
+        return result;
+    }
+
+    bool known(const libime::PinyinDictionary &dict, std::string_view word,
+               std::string_view reading) {
+        std::string key;
+        key.reserve(word.size() + 1 + reading.size());
+        key.append(word);
+        key.push_back('\0');
+        key.append(reading);
+        auto [it, inserted] = systemReadings.try_emplace(std::move(key), false);
+        if (inserted) {
+            try {
+                it->second =
+                    dict.lookupWord(libime::PinyinDictionary::SystemDict,
+                                    reading, word)
+                        .has_value();
+            } catch (const std::invalid_argument &) {
+                // Some syllabic readings have no dictionary encoding.
+            }
+        }
+        return it->second;
+    }
+};
+
 // A valid single-character reading can still contradict the dictionary
 // reading of the assembled word. Check one alternate reading at a time.
 bool conflictsWithPhraseReading(const libime::PinyinContext &context,
                                 const libime::SentenceResult &candidate,
-                                std::string_view word, AddonInstance *helper) {
-    if (!helper) {
-        return false;
-    }
-    const auto *dict = context.ime()->dict();
-    const auto known = [&](std::string_view reading) {
-        try {
-            return dict
-                ->lookupWord(libime::PinyinDictionary::SystemDict, reading,
-                             word)
-                .has_value();
-        } catch (const std::invalid_argument &) {
-            // PinyinHelper also lists readings unsupported by the encoder.
-            return false;
-        }
-    };
+                                std::string_view word,
+                                PhraseReadingCache &cache) {
+    const auto &dict = *context.ime()->dict();
     const auto reading = context.candidateFullPinyin(candidate);
     size_t offset = 0;
     for (const auto *node : candidate.sentence()) {
@@ -785,11 +836,8 @@ bool conflictsWithPhraseReading(const libime::PinyinContext &context,
         if (encoded.size() == 2 && utf8::length(node->word()) == 1) {
             const auto initial = static_cast<libime::PinyinInitial>(encoded[0]);
             const bool abbreviated = isBareInitial(context, py, initial);
-            const auto readings = helper->call<IPinyinHelper::fullLookup>(
-                utf8::getChar(node->word()));
-            for (const auto &entry : readings) {
-                const auto other =
-                    stringutils::replaceAll(std::get<1>(entry), "ü", "v");
+            for (const auto &other :
+                 cache.readingsFor(utf8::getChar(node->word()))) {
                 if (other == current) {
                     continue;
                 }
@@ -808,9 +856,9 @@ bool conflictsWithPhraseReading(const libime::PinyinContext &context,
                 }
                 auto alternative = reading;
                 alternative.replace(offset, current.size(), other);
-                if (known(alternative)) {
+                if (cache.known(dict, word, alternative)) {
                     // A phrase may legitimately have both readings.
-                    return !known(reading);
+                    return !cache.known(dict, word, reading);
                 }
             }
         }
@@ -2277,6 +2325,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         const auto ordinaryBegin = candidates.size();
         size_t preferredEnd = ordinaryBegin;
         std::optional<float> decodedCorrectionScore;
+        PhraseReadingCache phraseReadingCache{
+            pinyinhelper(), fallbackLookup_, {}, {}};
         for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
             const auto &candidate = pinyinCandidates[idx];
             auto candidateString = candidate.toString();
@@ -2326,7 +2376,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             const bool pinned = iter != customCandidateMap.end();
             if (!pinned && candidate.sentence().size() > 1 &&
                 conflictsWithPhraseReading(context, candidate, candidateString,
-                                           pinyinhelper())) {
+                                           phraseReadingCache)) {
                 continue;
             }
             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(

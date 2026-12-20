@@ -678,12 +678,26 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
     auto &context = state->context_;
     std::vector<CandidateAction> actions;
     std::unordered_set<std::string> labels;
+    const auto pending = context.nextSyllableOffset();
+    auto input = std::string_view(context.userInput());
+    auto tailEnd = input.size();
+    while (tailEnd > pending && input[tailEnd - 1] == '\'') {
+        --tailEnd;
+    }
+    const auto isComplete = [](libime::PinyinFinal final) {
+        return final != libime::PinyinFinal::Invalid &&
+               !libime::PinyinEncoder::isFinalLetter(final);
+    };
     const auto append = [&](size_t from, size_t to, const auto &choices) {
         if (from >= to || to > context.size() ||
             context.syllableSelected(from, to)) {
             return;
         }
         for (const auto &syllable : choices) {
+            // A group can include both a bare initial and a complete vowel.
+            if (to == tailEnd && !isComplete(syllable.final())) {
+                continue;
+            }
             const auto label =
                 libime::PinyinEncoder::initialFinalToPinyinString(
                     syllable.initial(), syllable.final());
@@ -705,12 +719,6 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
     };
     using Range = std::pair<size_t, size_t>;
     std::map<Range, std::vector<libime::PinyinSyllable>> groups;
-    const auto pending = context.nextSyllableOffset();
-    auto input = std::string_view(context.userInput());
-    auto tailEnd = input.size();
-    while (tailEnd > pending && input[tailEnd - 1] == '\'') {
-        --tailEnd;
-    }
     if (context.useShuangpin()) {
         // Use the same pair boundaries and correction fallback as the expanded
         // panel, even when the best sentence displays two abbreviated initials.
@@ -729,15 +737,6 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
             }
             size_t to;
             auto choices = shuangpinSyllables(from, to);
-            if (to == tailEnd) {
-                // A grouped key can offer both a bare initial and a vowel.
-                // Keep the complete syllables even on a single key.
-                std::erase_if(choices, [](const auto &syllable) {
-                    const auto final = syllable.final();
-                    return final == libime::PinyinFinal::Invalid ||
-                           libime::PinyinEncoder::isFinalLetter(final);
-                });
-            }
             groups.emplace(Range{from, to}, std::move(choices));
             from = to;
         }
@@ -801,8 +800,7 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
                             libime::PinyinFuzzyFlag::Correction));
                 for (const auto &[initial, finals] : matches) {
                     for (const auto &[final, fuzzy] : finals) {
-                        if (final != libime::PinyinFinal::Invalid &&
-                            !libime::PinyinEncoder::isFinalLetter(final)) {
+                        if (isComplete(final)) {
                             choices.emplace_back(initial, final);
                         }
                     }
@@ -818,18 +816,11 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
                     return group.first.second == tailEnd &&
                            group.first.first != pending;
                 });
-                groups[{pending, tailEnd}] = completeTail;
-            } else {
-                // Do not offer an unfinished final initial as a confirmable
-                // full-pinyin syllable, for example the trailing h in "buh".
-                for (auto &[range, choices] : groups) {
-                    if (range.second == tailEnd) {
-                        std::erase_if(choices, [](const auto &syllable) {
-                            return syllable.final() ==
-                                   libime::PinyinFinal::Invalid;
-                        });
-                    }
-                }
+                // Preserve same-range corrections from the expanded panel
+                // (e.g. ke -> le). append() already deduplicates the labels.
+                auto &wholeTail = groups[{pending, tailEnd}];
+                wholeTail.insert(wholeTail.end(), completeTail.begin(),
+                                 completeTail.end());
             }
         }
     }

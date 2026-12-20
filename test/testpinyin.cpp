@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  */
+#include "../im/pinyin/pinyin.h"
+#include "../im/pinyin/standardhanzi.h"
 #include "testdir.h"
 #include "testfrontend_public.h"
-#include "../im/pinyin/standardhanzi.h"
-#include "../im/pinyin/pinyin.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -20,6 +20,7 @@
 #include <fcitx-utils/keysym.h>
 #include <fcitx-utils/log.h>
 #include <fcitx-utils/macros.h>
+#include <fcitx-utils/signals.h>
 #include <fcitx-utils/standardpaths.h>
 #include <fcitx-utils/testing.h>
 #include <fcitx-utils/utf8.h>
@@ -35,8 +36,8 @@
 #include <fcitx/instance.h>
 #include <fcitx/userinterfacemanager.h>
 #include <initializer_list>
-#include <libime/pinyin/shuangpinprofile.h>
 #include <iterator>
+#include <libime/pinyin/shuangpinprofile.h>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -1348,6 +1349,7 @@ void testPolyphonicPhraseReadings(Instance *instance) {
         const auto uuid = frontend->call<ITestFrontend::createInputContext>(
             "polyphonic-phrase-readings");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Sensitive);
         ic->focusIn();
         configureGroupedShuangpin(instance, ic, "Xiaohe");
         auto &context = ic->propertyAs<PinyinState>("pinyinState")->context_;
@@ -1393,8 +1395,32 @@ void testPolyphonicPhraseReadings(Instance *instance) {
                                context.candidateFullPinyin(item) == reading;
                     }))
                     << mode << " " << input << " missing raw " << reading;
-                FCITX_ASSERT((findCandidate(ic, word) >= 0) == visible)
+                const auto index = findCandidate(ic, word);
+                FCITX_ASSERT((index >= 0) == visible)
                     << mode << " " << input << " " << word;
+                if (!visible) {
+                    return;
+                }
+
+                // The engine clears the selected reading after committing.
+                // Observe the actual displayed choice before that happens.
+                std::string selected;
+                ScopedConnection onCommit =
+                    instance->connect<Instance::CommitFilter>(
+                        [&](InputContext *source, std::string &) {
+                            if (source == ic) {
+                                selected = context.selectedFullPinyin();
+                            }
+                        });
+                frontend->call<ITestFrontend::pushCommitExpectation>(
+                    std::string(word));
+                ic->inputPanel()
+                    .candidateList()
+                    ->toBulk()
+                    ->candidateFromAll(index)
+                    .select(ic);
+                FCITX_ASSERT(selected == reading)
+                    << mode << " " << input << " " << word << " " << selected;
             };
             check(full ? "chang" : "ih", "长", "chang", true);
             check(full ? "zhang" : "vh", "长", "zhang", true);
@@ -2591,6 +2617,8 @@ int main(int argc, char **testArgs) {
         argc > 1 && std::string_view(testArgs[1]) == "--grouped-shuangpin";
     const bool pinyinAnnotationOnly =
         argc > 1 && std::string_view(testArgs[1]) == "--pinyin-annotation";
+    const bool withoutHelper =
+        argc > 1 && std::string_view(testArgs[1]) == "--without-pinyinhelper";
     const bool statusOptionsOnly =
         argc > 1 && std::string_view(testArgs[1]) == "--status-options";
     std::vector<std::string> dataDirs{
@@ -2603,7 +2631,9 @@ int main(int argc, char **testArgs) {
     char arg1[] = "--disable=all";
     char arg2[] = "--enable=testim,testfrontend,pinyin,punctuation,"
                   "pinyinhelper,spell,quickphrase";
-    char *argv[] = {arg0, arg1, arg2};
+    char withoutHelperArg[] =
+        "--enable=testim,testfrontend,pinyin,punctuation,spell,quickphrase";
+    char *argv[] = {arg0, arg1, withoutHelper ? withoutHelperArg : arg2};
 #if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
     const bool codeOnly =
         argc > 1 && std::string_view(testArgs[1]) == "--lua-code-trigger";
@@ -2631,6 +2661,15 @@ int main(int argc, char **testArgs) {
 #endif
     instance.addonManager().registerDefaultLoader(nullptr);
     setup(&instance);
+    if (withoutHelper) {
+        instance.eventDispatcher().schedule([&instance]() {
+            FCITX_ASSERT(!instance.addonManager().addon("pinyinhelper", true));
+        });
+        testPolyphonicPhraseReadings(&instance);
+        instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
+        instance.exec();
+        return 0;
+    }
     if (statusOptionsOnly) {
         testPinyinCandidateOptionActions(&instance);
         instance.eventDispatcher().schedule([&instance]() { instance.exit(); });

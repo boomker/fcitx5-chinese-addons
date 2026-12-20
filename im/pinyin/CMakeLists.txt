@@ -10,6 +10,7 @@ set(PINYIN_SOURCES
     workerthread.cpp
     pinyincandidate.cpp
     pinyinenginefactory.cpp
+    ../../modules/pinyinhelper/pinyinlookup.cpp
 )
 
 add_fcitx5_addon(pinyin ${PINYIN_SOURCES})

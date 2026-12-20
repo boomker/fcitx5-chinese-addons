@@ -57,6 +57,8 @@
 
 namespace fcitx {
 
+class PinyinLookup;
+
 template <typename Base = NoAnnotation>
 struct OptionalHideInDescriptionBase : public Base {
     void setHidden(bool hidden) { hidden_ = hidden; }
@@ -697,6 +699,7 @@ private:
     mutable std::unordered_map<std::string, std::unique_ptr<PinyinEngineConfig>>
         perImConfigs_;
     std::unique_ptr<libime::PinyinIME> ime_;
+    std::unique_ptr<PinyinLookup> fallbackLookup_;
     libime::HistoryBigram shuangpinHistory_;
     ShuangpinCorrectionPlacements shuangpinPlacements_;
     std::vector<std::regex> quickphraseTriggerRegex_;
