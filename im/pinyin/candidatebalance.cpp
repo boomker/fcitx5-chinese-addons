@@ -478,7 +478,8 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
     std::vector<size_t> front;
     for (size_t index = 0; index < count && front.size() < frontSlots.size(); ++index)
         if (!used[index] && !delayed(index)) front.push_back(index);
-    if (hasBest && !used[bestIndex] && !frontSlots.empty() &&
+    // The only visible slot belongs to the leading eligible match.
+    if (capacity > 1 && hasBest && !used[bestIndex] && !frontSlots.empty() &&
         std::ranges::find(front, bestIndex) == front.end()) {
         if (front.size() < frontSlots.size()) front.push_back(bestIndex);
         else front.back() = bestIndex;

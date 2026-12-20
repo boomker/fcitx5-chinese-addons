@@ -135,8 +135,8 @@ struct FirstPageCandidateOrder {
 
 // Page mapping only: keep every fixed slot and the ordinary relative order.
 // Reserve the second slot for recovery only with at least four visible items,
-// and one available front slot for the best abbreviation; other abbreviations
-// wait behind the front page. Fixed user slots win over requested hints.
+// and a slot for the best abbreviation when at least two items fit.
+// Other abbreviations wait behind the front page. Fixed user slots win.
 FirstPageCandidateOrder
 abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
                            size_t capacity);

@@ -1342,6 +1342,90 @@ void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
     });
 }
 
+void testPolyphonicPhraseReadings(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "polyphonic-phrase-readings");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->focusIn();
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        auto &context = ic->propertyAs<PinyinState>("pinyinState")->context_;
+        auto *dict = context.ime()->dict();
+        // Force both single-character paths into the decoder even when
+        // the language model would normally prune the wrong reading.
+        const auto fixture = dict->dictSize();
+        dict->addEmptyDict();
+        for (const auto &[py, word] : {std::pair{"chang", "长"},
+                                       {"zhang", "长"},
+                                       {"da", "大"},
+                                       {"cheng", "城"}}) {
+            dict->addWord(fixture, py, word, 40.0F);
+        }
+        for (const auto mode : {"26", "18", "pinyin"}) {
+            const bool full = std::string_view(mode) == "pinyin";
+            const bool grouped = std::string_view(mode) == "18";
+            ic->reset();
+            instance->setCurrentInputMethod(ic, full ? "pinyin" : "shuangpin",
+                                            true);
+            RawConfig config;
+            config.setValueByPath("PartialSpLength", "2");
+            config.setValueByPath("Fuzzy/Correction", "None");
+            instance->inputMethodEngine(ic)->setConfigForInputMethod(
+                *instance->inputMethodEntry(ic), config);
+            const auto check = [&](std::string_view input,
+                                   std::string_view word,
+                                   std::string_view reading, bool visible) {
+                ic->reset();
+                if (grouped) {
+                    sendGroupedInput(frontend, ic, input);
+                } else {
+                    for (char key : input) {
+                        frontend->call<ITestFrontend::keyEvent>(
+                            uuid, Key(static_cast<KeySym>(key)), false);
+                    }
+                }
+                const auto &raw = context.candidatesToCursor();
+                FCITX_ASSERT(std::ranges::any_of(
+                    raw,
+                    [&](const auto &item) {
+                        return item.toString() == word &&
+                               context.candidateFullPinyin(item) == reading;
+                    }))
+                    << mode << " " << input << " missing raw " << reading;
+                FCITX_ASSERT((findCandidate(ic, word) >= 0) == visible)
+                    << mode << " " << input << " " << word;
+            };
+            check(full ? "chang" : "ih", "长", "chang", true);
+            check(full ? "zhang" : "vh", "长", "zhang", true);
+            check(full ? "changda" : "ihda", "长大", "chang'da", false);
+            check(full ? "zhangcheng" : "vhig", "长城", "zhang'cheng", false);
+            check(full ? "changd" : "ihd", "长大", "chang'da", false);
+            check(full ? "zhangch" : "vhi", "长城", "zhang'cheng", false);
+            check(full ? "chda" : "ida", "长大", "chang'da", false);
+            check(full ? "zhcheng" : "v'ig", "长城", "zhang'cheng", false);
+            check(full ? "chd" : "id", "长大", "chang'da", false);
+            check(full ? "zhch" : "vi", "长城", "zhang'cheng", false);
+            check(full ? "zhangda" : "vhda", "长大", "zhang'da", true);
+            check(full ? "changcheng" : "ihig", "长城", "chang'cheng", true);
+
+            // The final of h is unspecified, while hu explicitly rules out he.
+            ic->reset();
+            const auto sameInitial = dict->dictSize();
+            dict->addEmptyDict();
+            dict->addWord(sameInitial, "hu", "和", 40.0F);
+            dict->addWord(sameInitial, "hao", "好", 40.0F);
+            check(full ? "h'hao" : "h'hc", "和好", "hu'hao", true);
+            check(full ? "huhao" : "huhc", "和好", "hu'hao", false);
+            ic->reset();
+            dict->removeFrom(sameInitial);
+        }
+        ic->reset();
+        dict->removeFrom(fixture);
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+    });
+}
+
 void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
         auto *frontend = instance->addonManager().addon("testfrontend");
@@ -2605,6 +2689,7 @@ int main(int argc, char **testArgs) {
     testShuangpinAbbreviatedPreeditIsNotACompleteCode(&instance);
     testCustomGroupedShuangpinSemicolonAndIsolation(&instance);
     testTwoKeyShuangpinBalance(&instance);
+    testPolyphonicPhraseReadings(&instance);
     testForget(&instance);
     testActionInStrokeFilter(&instance);
     testPinyinTabFilter(&instance);

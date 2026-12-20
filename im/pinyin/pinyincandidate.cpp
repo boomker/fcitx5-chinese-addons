@@ -729,6 +729,15 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
             }
             size_t to;
             auto choices = shuangpinSyllables(from, to);
+            if (to == tailEnd) {
+                // A grouped key can offer both a bare initial and a vowel.
+                // Keep the complete syllables even on a single key.
+                std::erase_if(choices, [](const auto &syllable) {
+                    const auto final = syllable.final();
+                    return final == libime::PinyinFinal::Invalid ||
+                           libime::PinyinEncoder::isFinalLetter(final);
+                });
+            }
             groups.emplace(Range{from, to}, std::move(choices));
             from = to;
         }

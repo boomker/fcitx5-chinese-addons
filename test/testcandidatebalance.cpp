@@ -345,7 +345,11 @@ void testAbbreviationPageOrder() {
     FCITX_ASSERT(order[0] == 0 && order[1] == 10);
     FCITX_ASSERT(order[2] == 2 && order[7] == 7);
     order = abbreviationFirstPageOrder(candidates, 1).indices;
-    FCITX_ASSERT(order[0] == 10); // A deep recovery has no narrow-page priority.
+    FCITX_ASSERT(order[0] == 0); // Keep the leading match on a one-slot page.
+    candidates[0].deferredFallback = true;
+    order = abbreviationFirstPageOrder(candidates, 1).indices;
+    FCITX_ASSERT(order[0] == 3);
+    candidates[0].deferredFallback = false;
     candidates[0].fixed = true;
     order = abbreviationFirstPageOrder(candidates, 1).indices;
     FCITX_ASSERT(order[0] == 0); // Custom phrase wins over abbreviation.

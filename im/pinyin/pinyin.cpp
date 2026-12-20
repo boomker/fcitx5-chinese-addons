@@ -82,6 +82,7 @@
 #include <libime/core/userlanguagemodel.h>
 #include <libime/pinyin/pinyincontext.h>
 #include <libime/pinyin/pinyincorrectionprofile.h>
+#include <libime/pinyin/pinyindata.h>
 #include <libime/pinyin/pinyindecoder.h>
 #include <libime/pinyin/pinyindictionary.h>
 #include <libime/pinyin/pinyinencoder.h>
@@ -703,6 +704,120 @@ private:
     std::string input_;
     size_t selectedLength_;
 };
+
+// A mixed path can consume the whole input while splitting a valid pair
+// into two initials. Check the actual edges, including word boundaries.
+bool matchesCompletePairs(const libime::SentenceResult &candidate,
+                          std::string_view input) {
+    const auto &sentence = candidate.sentence();
+    if (sentence.empty() || sentence.front()->from()->index() != 0 ||
+        sentence.back()->to()->index() != input.size()) {
+        return false;
+    }
+    size_t pairs = 0;
+    for (const auto *node : sentence) {
+        const auto &py = node->as<libime::PinyinLatticeNode>();
+        if (py.isCorrection() || py.isPartialLongWordCompletion()) {
+            return false;
+        }
+        const auto &path = node->path();
+        for (size_t i = 1; i < path.size(); ++i) {
+            const auto from = path[i - 1]->index();
+            if (input[from] == '\'') {
+                continue;
+            }
+            if (path[i]->index() - from != 2) {
+                return false;
+            }
+            ++pairs;
+        }
+    }
+    return pairs >= 2;
+}
+
+// Count the keys of this syllable, not those of the entire candidate.
+// The segment graph includes explicit separators in some node spans.
+bool isBareInitial(const libime::PinyinContext &context,
+                   const libime::PinyinLatticeNode &node,
+                   libime::PinyinInitial initial) {
+    if (initial == libime::PinyinInitial::Zero) {
+        return false;
+    }
+    const auto from = node.from()->index();
+    const auto span =
+        std::string_view(context.userInput())
+            .substr(context.selectedLength() + from, node.to()->index() - from);
+    const auto keys = span.size() - std::ranges::count(span, '\'');
+    return context.useShuangpin()
+               ? keys == 1
+               : keys <= libime::PinyinEncoder::initialToString(initial).size();
+}
+
+// A valid single-character reading can still contradict the dictionary
+// reading of the assembled word. Check one alternate reading at a time.
+bool conflictsWithPhraseReading(const libime::PinyinContext &context,
+                                const libime::SentenceResult &candidate,
+                                std::string_view word, AddonInstance *helper) {
+    if (!helper) {
+        return false;
+    }
+    const auto *dict = context.ime()->dict();
+    const auto known = [&](std::string_view reading) {
+        try {
+            return dict
+                ->lookupWord(libime::PinyinDictionary::SystemDict, reading,
+                             word)
+                .has_value();
+        } catch (const std::invalid_argument &) {
+            // PinyinHelper also lists readings unsupported by the encoder.
+            return false;
+        }
+    };
+    const auto reading = context.candidateFullPinyin(candidate);
+    size_t offset = 0;
+    for (const auto *node : candidate.sentence()) {
+        const auto &py = node->as<libime::PinyinLatticeNode>();
+        const auto &encoded = py.encodedPinyin();
+        if (encoded.empty()) {
+            continue;
+        }
+        const auto current = libime::PinyinEncoder::decodeFullPinyin(encoded);
+        if (encoded.size() == 2 && utf8::length(node->word()) == 1) {
+            const auto initial = static_cast<libime::PinyinInitial>(encoded[0]);
+            const bool abbreviated = isBareInitial(context, py, initial);
+            const auto readings = helper->call<IPinyinHelper::fullLookup>(
+                utf8::getChar(node->word()));
+            for (const auto &entry : readings) {
+                const auto other =
+                    stringutils::replaceAll(std::get<1>(entry), "ü", "v");
+                if (other == current) {
+                    continue;
+                }
+                // A bare initial leaves the final unspecified. Compare the
+                // mapped initials so grouped keys and zh/ch stay distinct.
+                if (abbreviated) {
+                    // Ignore fuzzy spellings, as the dictionary encoder does.
+                    const auto [begin, end] =
+                        libime::getPinyinMapV2().equal_range(other);
+                    const auto it = std::find_if(begin, end, [](const auto &p) {
+                        return p.flags() == libime::PinyinFuzzyFlag::None;
+                    });
+                    if (it == end || it->initial() == initial) {
+                        continue;
+                    }
+                }
+                auto alternative = reading;
+                alternative.replace(offset, current.size(), other);
+                if (known(alternative)) {
+                    // A phrase may legitimately have both readings.
+                    return !known(reading);
+                }
+            }
+        }
+        offset += current.size() + 1;
+    }
+    return false;
+}
 
 CandidateKind
 candidateKind(const PinyinAbstractCandidateWord &candidate,
@@ -2155,6 +2270,12 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                          ? std::optional<ShuangpinCorrection>{}
                          : std::make_optional(corrections.front());
 
+        const bool preferPairs =
+            context.useShuangpin() && !state->compactLayout_ &&
+            !state->groupedInput_ && context.cursor() == context.size() &&
+            pyBeforeCursor.size() >= 4 && !correction;
+        const auto ordinaryBegin = candidates.size();
+        size_t preferredEnd = ordinaryBegin;
         std::optional<float> decodedCorrectionScore;
         for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
             const auto &candidate = pinyinCandidates[idx];
@@ -2202,11 +2323,16 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     order = iter->second->sortOrder();
                 }
             }
+            const bool pinned = iter != customCandidateMap.end();
+            if (!pinned && candidate.sentence().size() > 1 &&
+                conflictsWithPhraseReading(context, candidate, candidateString,
+                                           pinyinhelper())) {
+                continue;
+            }
             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
                 this, inputContext, Text(std::move(candidateString)),
                 candidate.sentence().back()->to()->index(), idx, order);
             pinyinCandidate->setPinyinInComment();
-            const bool pinned = iter != customCandidateMap.end();
             if (!pinned) {
                 if (!state->compactLayout_ && !state->groupedInput_ &&
                     codeCandidates.empty()) {
@@ -2228,8 +2354,31 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     pinyinCandidate->setCustomPhrase();
                 }
                 iter->second = std::move(pinyinCandidate);
+            } else if (preferPairs &&
+                       preferredEnd - ordinaryBegin < frontSize &&
+                       matchesCompletePairs(candidate, pyBeforeCursor)) {
+                // Move only enough complete matches for the front page, in
+                // decoder order. Each word keeps its original selection index.
+                candidates.insert(
+                    std::ranges::next(candidates.begin(), preferredEnd),
+                    std::move(pinyinCandidate));
+                ++preferredEnd;
             } else {
                 candidates.push_back(std::move(pinyinCandidate));
+            }
+        }
+        if (preferredEnd != ordinaryBegin) {
+            // Custom phrases are merged by display position below.
+            for (size_t i = ordinaryBegin; i < candidates.size(); ++i) {
+                candidates[i]->setSortOrder({i - ordinaryBegin, ordinaryBegin});
+                // A long abbreviation can displace several complete words
+                // on a phone. Once full pairs can fill a normal first row,
+                // leave abbreviations in score order without reserving space.
+                if (preferredEnd - ordinaryBegin >= minFrontSize &&
+                    candidates[i]->isAbbreviation()) {
+                    static_cast<PinyinCandidateWord &>(*candidates[i])
+                        .setAbbreviationHint(false, false);
+                }
             }
         }
         if (decodedCorrectionScore) {
