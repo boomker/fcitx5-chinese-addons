@@ -201,6 +201,9 @@ FCITX_CONFIGURATION(
         this, "PageSize", _("Candidates Per Page"), 7, IntConstrain(3, 10)};
     Option<bool> spellEnabled{this, "SpellEnabled",
                               _("Show English Candidates"), true};
+    Option<bool> englishWildcardEnabled{
+        this, "EnglishWildcardEnabled", _("Enable English wildcard matching"),
+        true};
     Option<bool> symbolsEnabled{this, "SymbolsEnabled",
                                 _("Show symbol candidates"), true};
     Option<bool> foldSymbolCandidates{this, "FoldSymbolCandidates",

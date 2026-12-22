@@ -23,15 +23,30 @@ struct EnglishPrediction {
     unsigned frequency;
 };
 
+// Match case before the wildcard by position and after it from the word end.
+class EnglishInputCase {
+public:
+    EnglishInputCase(std::string_view input = {},
+                     size_t star = std::string_view::npos);
+    char letter(char c, size_t index, size_t wordLength = 0) const;
+    void apply(std::string &word) const;
+
+private:
+    std::string_view input_;
+    size_t star_;
+    bool allUpper_;
+};
+
 class EnglishPredictor {
 public:
     using LearnedFrequencies = std::unordered_map<std::string, int32_t>;
 
     bool load(std::istream &stream);
-    static bool hasTrailingWildcard(const std::vector<std::string> &letters);
+    static size_t wildcardPosition(const std::vector<std::string> &letters);
     // Apply the filter before ranking. With a preferred length, take up to
     // limit matches in each length group and return the preferred group first.
-    // A trailing "*" group matches any suffix and ranks completions first.
+    // One "*" group matches zero or more characters. Later groups match the
+    // end of the word. A trailing "*" ranks completions first.
     // Rank learned frequencies ahead of dictionary weights within each group.
     // An exact-only query never visits longer dictionary entries.
     std::vector<EnglishPrediction>
