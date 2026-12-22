@@ -817,6 +817,120 @@ struct PhraseReadingCache {
     }
 };
 
+// A decoder may assemble a phrase from a polyphonic character and a longer
+// dictionary word, even when a shorter prefix records that character's
+// contextual pronunciation. Check those prefixes when the language model does
+// not already recognize the assembled words as a phrase.
+bool conflictsWithDictionaryPrefixReading(
+    const libime::PinyinContext &context,
+    const libime::SentenceResult &candidate,
+    const libime::PinyinLatticeNode &firstNode, std::string_view current,
+    std::string_view alternative, PhraseReadingCache &cache) {
+    const auto &dict = *context.ime()->dict();
+    std::string prefixWord(firstNode.word());
+    std::string currentPrefix(current);
+    std::string alternativePrefix(alternative);
+    std::vector<std::string> modelWords;
+    for (const auto *node : candidate.sentence()) {
+        if (node == &firstNode) {
+            break;
+        }
+        if (!node->word().empty()) {
+            modelWords.push_back(node->word());
+        }
+    }
+
+    bool afterFirstNode = false;
+    for (const auto *node : candidate.sentence()) {
+        if (!afterFirstNode) {
+            afterFirstNode = node == &firstNode;
+            continue;
+        }
+
+        const auto &pinyinNode = node->as<libime::PinyinLatticeNode>();
+        const auto &encoded = pinyinNode.encodedPinyin();
+        if (encoded.empty() || pinyinNode.isCorrection() ||
+            pinyinNode.isPartialLongWordCompletion()) {
+            return false;
+        }
+        auto characters = utf8::MakeUTF8StringViewRange(node->word());
+        if (utf8::length(node->word()) != encoded.size() / 2) {
+            return false;
+        }
+        modelWords.push_back(node->word());
+        size_t syllableIndex = 0;
+        for (const auto character : characters) {
+            const auto syllable = libime::PinyinEncoder::decodeFullPinyin(
+                std::string_view(encoded).substr(syllableIndex * 2, 2));
+            prefixWord.append(character);
+            currentPrefix.push_back('\'');
+            currentPrefix += syllable;
+            alternativePrefix.push_back('\'');
+            alternativePrefix += syllable;
+            ++syllableIndex;
+
+            if (cache.known(dict, prefixWord, alternativePrefix)) {
+                if (cache.known(dict, prefixWord, currentPrefix)) {
+                    continue;
+                }
+                return context.ime()->model()->maxNgramLength(modelWords) <= 1;
+            }
+        }
+    }
+    return false;
+}
+
+// A repeated polyphonic character can inherit a pronunciation from a known
+// prefix. Keep an explicit full dictionary entry authoritative, then reject a
+// different tail reading when that prefix already fixes the same character.
+bool conflictsWithRepeatedCharacterReading(
+    const libime::PinyinContext &context,
+    const libime::SentenceResult &candidate,
+    const libime::PinyinLatticeNode &target, std::string_view current,
+    PhraseReadingCache &cache) {
+    const auto &dict = *context.ime()->dict();
+    const auto targetCharacter = utf8::getChar(target.word());
+    std::string prefixWord;
+    std::string prefixReading;
+    std::vector<std::pair<uint32_t, std::string>> prefixCharacters;
+    for (const auto *node : candidate.sentence()) {
+        if (node == &target) {
+            break;
+        }
+        const auto &pinyinNode = node->as<libime::PinyinLatticeNode>();
+        const auto &encoded = pinyinNode.encodedPinyin();
+        if (encoded.empty() || pinyinNode.isCorrection() ||
+            pinyinNode.isPartialLongWordCompletion()) {
+            return false;
+        }
+        const auto characters = utf8::MakeUTF8StringViewRange(node->word());
+        if (utf8::length(node->word()) != encoded.size() / 2) {
+            return false;
+        }
+        size_t syllableIndex = 0;
+        for (const auto character : characters) {
+            const auto syllable = libime::PinyinEncoder::decodeFullPinyin(
+                std::string_view(encoded).substr(syllableIndex * 2, 2));
+            prefixWord.append(character);
+            if (!prefixReading.empty()) {
+                prefixReading.push_back('\'');
+            }
+            prefixReading += syllable;
+            prefixCharacters.emplace_back(utf8::getChar(character), syllable);
+            if (prefixCharacters.size() > 1 &&
+                cache.known(dict, prefixWord, prefixReading)) {
+                for (const auto &[codepoint, reading] : prefixCharacters) {
+                    if (codepoint == targetCharacter && reading != current) {
+                        return true;
+                    }
+                }
+            }
+            ++syllableIndex;
+        }
+    }
+    return false;
+}
+
 // A valid single-character reading can still contradict the dictionary
 // reading of the assembled word. Check one alternate reading at a time.
 bool conflictsWithPhraseReading(const libime::PinyinContext &context,
@@ -825,6 +939,11 @@ bool conflictsWithPhraseReading(const libime::PinyinContext &context,
                                 PhraseReadingCache &cache) {
     const auto &dict = *context.ime()->dict();
     const auto reading = context.candidateFullPinyin(candidate);
+    // A real entry for the complete reading takes precedence over ambiguous
+    // readings of any shorter prefix within that phrase.
+    if (cache.known(dict, word, reading)) {
+        return false;
+    }
     size_t offset = 0;
     for (const auto *node : candidate.sentence()) {
         const auto &py = node->as<libime::PinyinLatticeNode>();
@@ -836,6 +955,10 @@ bool conflictsWithPhraseReading(const libime::PinyinContext &context,
         if (encoded.size() == 2 && utf8::length(node->word()) == 1) {
             const auto initial = static_cast<libime::PinyinInitial>(encoded[0]);
             const bool abbreviated = isBareInitial(context, py, initial);
+            if (!abbreviated && conflictsWithRepeatedCharacterReading(
+                                    context, candidate, py, current, cache)) {
+                return true;
+            }
             for (const auto &other :
                  cache.readingsFor(utf8::getChar(node->word()))) {
                 if (other == current) {
@@ -857,8 +980,12 @@ bool conflictsWithPhraseReading(const libime::PinyinContext &context,
                 auto alternative = reading;
                 alternative.replace(offset, current.size(), other);
                 if (cache.known(dict, word, alternative)) {
-                    // A phrase may legitimately have both readings.
-                    return !cache.known(dict, word, reading);
+                    return true;
+                }
+                if (!abbreviated && conflictsWithDictionaryPrefixReading(
+                                        context, candidate, py, current, other,
+                                        cache)) {
+                    return true;
                 }
             }
         }

@@ -1388,13 +1388,23 @@ void testPolyphonicPhraseReadings(Instance *instance) {
                     }
                 }
                 const auto &raw = context.candidatesToCursor();
-                FCITX_ASSERT(std::ranges::any_of(
-                    raw,
-                    [&](const auto &item) {
+                std::string rawReadings;
+                for (const auto &item : raw) {
+                    if (item.toString() == word) {
+                        if (!rawReadings.empty()) {
+                            rawReadings += ", ";
+                        }
+                        rawReadings += context.candidateFullPinyin(item);
+                    }
+                }
+                const bool hasReading = std::ranges::any_of(
+                    raw, [&](const auto &item) {
                         return item.toString() == word &&
                                context.candidateFullPinyin(item) == reading;
-                    }))
-                    << mode << " " << input << " missing raw " << reading;
+                    });
+                FCITX_ASSERT(hasReading)
+                    << mode << " " << input << " missing raw " << reading
+                    << " candidates=" << rawReadings;
                 const auto index = findCandidate(ic, word);
                 FCITX_ASSERT((index >= 0) == visible)
                     << mode << " " << input << " " << word;
@@ -1434,6 +1444,34 @@ void testPolyphonicPhraseReadings(Instance *instance) {
             check(full ? "zhch" : "vi", "长城", "zhang'cheng", false);
             check(full ? "zhangda" : "vhda", "长大", "zhang'da", true);
             check(full ? "changcheng" : "ihig", "长城", "chang'cheng", true);
+
+            if (full) {
+                check("changjiangzhang", "长江长", "chang'jiang'zhang",
+                      false);
+                check("changjiangchang", "长江长", "chang'jiang'chang",
+                      true);
+            }
+
+            const auto phraseFixture = dict->dictSize();
+            dict->addEmptyDict();
+            dict->addWord(phraseFixture, "dian'ying", "电影", 40.0F);
+
+            // The decoder joins 长 and 电影. Only the shorter 长电 has a
+            // system reading, and the boundary can include a separator.
+            check(full ? "zhangdianying" : "vhdmyk", "长电影",
+                  "zhang'dian'ying", false);
+            check(full ? "zhang'dian'ying" : "vh'dm'yk", "长电影",
+                  "zhang'dian'ying", false);
+            check(full ? "changdianying" : "ihdmyk", "长电影",
+                  "chang'dian'ying", true);
+            dict->removeFrom(phraseFixture);
+
+            const auto longPhraseFixture = dict->dictSize();
+            dict->addEmptyDict();
+            dict->addWord(longPhraseFixture, "chang'da'yi", "长大衣", 40.0F);
+            // An exact longer phrase entry takes precedence over 长大的 prefix.
+            check(full ? "changdayi" : "ihdayi", "长大衣", "chang'da'yi", true);
+            dict->removeFrom(longPhraseFixture);
 
             // The final of h is unspecified, while hu explicitly rules out he.
             ic->reset();
