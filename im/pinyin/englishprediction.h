@@ -22,6 +22,8 @@ class UnixFD;
 struct EnglishPrediction {
     std::string word;
     uint16_t cost;
+    // Number of typed key positions matched by this spelling.
+    size_t matchedLength = 0;
     bool isCommon(bool automaticCompletion = false) const;
 };
 

@@ -512,6 +512,41 @@ void updateEnglishInput(PinyinState &state, size_t from, size_t removed,
         state.literalInput_.userInput().substr(0, prefixBytes);
 }
 
+std::string projectEnglishPrefix(std::string_view word, size_t count,
+                                 bool omitApostrophe) {
+    std::string result;
+    result.reserve(count);
+    size_t consumed = 0;
+    for (const char c : word) {
+        if (omitApostrophe && c == '\'') {
+            continue;
+        }
+        if (consumed++ == count) {
+            break;
+        }
+        result += c;
+    }
+    return result;
+}
+
+std::string projectEnglishSuffix(std::string_view word, size_t count,
+                                bool omitApostrophe) {
+    std::string result;
+    result.reserve(count);
+    size_t consumed = 0;
+    for (auto it = word.rbegin(); it != word.rend(); ++it) {
+        if (omitApostrophe && *it == '\'') {
+            continue;
+        }
+        if (consumed++ == count) {
+            break;
+        }
+        result += *it;
+    }
+    std::ranges::reverse(result);
+    return result;
+}
+
 std::pair<std::string, size_t> literalPreedit(
     const PinyinState &state, const CandidateWord *candidate) {
     const auto &prefix = state.englishInputPrefix_;
@@ -531,11 +566,21 @@ std::pair<std::string, size_t> literalPreedit(
         if (word.starts_with(prefix) &&
             (!wildcard || word.find('*', prefixLength) == std::string::npos) &&
             isEnglishCandidate(std::string_view(word).substr(prefixLength))) {
-            auto text =
-                word.substr(0, prefixLength + (wildcard ? star : suffixLength));
+            const auto inputSuffix = state.literalInput_.userInput().substr(
+                prefixLength);
+            const bool omitApostrophe = inputSuffix.find('\'') == std::string::npos;
+            const auto candidateSuffix = std::string_view(word).substr(prefixLength);
+            auto text = prefix;
             if (wildcard) {
+                text += projectEnglishPrefix(candidateSuffix, star,
+                                             omitApostrophe);
                 text += '*';
-                text += word.substr(word.size() - (groups.size() - star - 1));
+                text += projectEnglishSuffix(candidateSuffix,
+                                             groups.size() - star - 1,
+                                             omitApostrophe);
+            } else {
+                text += projectEnglishPrefix(candidateSuffix, suffixLength,
+                                             omitApostrophe);
             }
             const auto cursor =
                 std::min(state.literalInput_.cursorByChar(), text.size());
@@ -1928,11 +1973,11 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         }
         return frequencies;
     };
-    const auto rankEnglishHints = [&](std::vector<std::string> &words,
+    const auto rankEnglishHints = [&](std::vector<std::pair<std::string, size_t>> &words,
                                       size_t maxFirstPageLength) {
-        std::ranges::stable_sort(words, {}, [&](const std::string &word) {
-            return std::pair{word.size() > maxFirstPageLength,
-                             -englishFrequency(word)};
+        std::ranges::stable_sort(words, {}, [&](const auto &item) {
+            return std::pair{item.second > maxFirstPageLength,
+                             -englishFrequency(item.first)};
         });
     };
     auto remainingEnglishCompletions = *config_.englishLongWordCandidateLimit;
@@ -1996,10 +2041,11 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 maxEnglishLengthOnFirstPage(prefixLength);
             bool hasDeferredCompletions = false;
             bool hasFirstPageCompletion = false;
-            const auto appendEnglishCandidate = [&](std::string word) {
+            const auto appendEnglishCandidate = [&](std::string word,
+                                                    size_t matchedLength) {
                 const bool automaticCompletion =
-                    !wildcard && word.size() > prefixLength;
-                const bool deferred = word.size() > maxFirstPageLength;
+                    !wildcard && matchedLength > prefixLength;
+                const bool deferred = matchedLength > maxFirstPageLength;
                 word.insert(0, englishPrefix);
                 if (seen.insert(word).second &&
                     (!automaticCompletion ||
@@ -2011,7 +2057,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     hasFirstPageCompletion |= !deferred;
                 }
             };
-            std::vector<std::string> englishWords;
+            std::vector<std::pair<std::string, size_t>> englishWords;
             if (!state->englishGroups_.empty()) {
                 const EnglishInputCase casing(input, star);
                 for (auto &match : englishPredictor().match(
@@ -2019,7 +2065,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                          englishFrequencies(state->englishGroups_, casing),
                          !wildcard && remainingEnglishCompletions == 0)) {
                     casing.apply(match.word);
-                    englishWords.push_back(std::move(match.word));
+                    englishWords.emplace_back(std::move(match.word),
+                                              match.matchedLength);
                 }
             }
             if (!wildcard && !groupedEnglish && spell()) {
@@ -2028,13 +2075,18 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     std::max<size_t>(10, *config_.pageSize));
                 for (const auto &hint : hints) {
                     if (isEnglishCandidate(hint)) {
-                        englishWords.push_back(hint);
+                        const auto omitted =
+                            input.find('\'') == std::string_view::npos
+                                ? std::ranges::count(hint, '\'')
+                                : 0;
+                        englishWords.emplace_back(
+                            hint, hint.size() - omitted);
                     }
                 }
                 rankEnglishHints(englishWords, maxFirstPageLength);
             }
-            for (auto &word : englishWords) {
-                appendEnglishCandidate(std::move(word));
+            for (auto &item : englishWords) {
+                appendEnglishCandidate(std::move(item.first), item.second);
             }
             if (wildcard && !hasFirstPageCompletion) {
                 candidates->append<LiteralCandidateWord>(
@@ -2205,6 +2257,12 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
               exactComposition && pyBeforeCursor.size() >= 2 &&
               std::ranges::all_of(pyBeforeCursor, charutils::islower) &&
               englishPredictor().contains(pyBeforeCursor)));
+        const auto effectiveEnglishLength = [&](std::string_view word) {
+            if (pyBeforeCursor.find('\'') != std::string_view::npos) {
+                return word.size();
+            }
+            return word.size() - std::ranges::count(word, '\'');
+        };
         const auto isCommonEnglish = [&](std::string_view word,
                                          bool automaticCompletion = false) {
             return hasUpper || isCommonShortEnglishWord(word) ||
@@ -2340,26 +2398,28 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         };
         size_t spellPosition =
             groupedSpellCandidates.empty() ? 1 : firstSpellPosition();
-        const auto addSpellCandidate = [&](const std::string &word) {
+        const auto addSpellCandidate = [&](const std::string &word,
+                                           size_t matchedLength = 0) {
             if (!customCandidateMap.contains(word)) {
                 customCandidateMap.emplace(
                     word, std::make_unique<SpellCandidateWord>(
                               this, word, pyBeforeCursor.size(),
                               CandidateOrder{spellPosition++,
-                                             customCandidateMap.size()}));
+                                             customCandidateMap.size()},
+                              matchedLength));
             }
         };
         for (const auto &match : groupedSpellCandidates) {
-            addSpellCandidate(match.word);
+            addSpellCandidate(match.word, match.matchedLength);
         }
         if (!state->groupedInput_ && *config_.spellEnabled) {
             const auto [parsedPy, parsedPyCursor] =
                 context.preeditWithCursor(libime::PinyinPreeditMode::RawText);
             const auto [parsedUpper, engNess] =
                 englishNess(parsedPy, context.useShuangpin());
-            std::vector<std::string> spellHints;
+            std::vector<std::pair<std::string, size_t>> spellHints;
             if (exactEnglish) {
-                spellHints.push_back(pyBeforeCursor);
+                spellHints.emplace_back(pyBeforeCursor, pyBeforeCursor.size());
             }
             if (engNess && spell() && parsedPyCursor >= selectedSentence.size() &&
                 selectedLength <= context.cursor()) {
@@ -2389,14 +2449,21 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     }
                 }
 
-                std::ranges::move(results, std::back_inserter(spellHints));
+                for (auto &result : results) {
+                    const auto omitted =
+                        pyBeforeCursor.find('\'') == std::string_view::npos
+                            ? std::ranges::count(result, '\'')
+                            : 0;
+                    const auto matchedLength = result.size() - omitted;
+                    spellHints.emplace_back(std::move(result), matchedLength);
+                }
             }
             rankEnglishHints(
                 spellHints, maxEnglishLengthOnFirstPage(pyBeforeCursor.size()));
             if (!spellHints.empty()) {
                 spellPosition = parsedUpper ? 0 : firstSpellPosition();
-                for (const auto &word : spellHints) {
-                    addSpellCandidate(word);
+                for (const auto &item : spellHints) {
+                    addSpellCandidate(item.first, item.second);
                 }
             }
         }
@@ -2606,8 +2673,12 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         auto remainingChineseCompletions = *config_.longWordCandidateLimit;
         std::erase_if(candidates, [&](const auto &candidate) {
             if (dynamic_cast<const SpellCandidateWord *>(candidate.get())) {
+                const auto *spell =
+                    dynamic_cast<const SpellCandidateWord *>(candidate.get());
+                const auto matchedLength = spell ? spell->matchedLength()
+                                                 : candidate->selectLength();
                 const bool completion =
-                    candidate->text().textLength() > candidate->selectLength();
+                    matchedLength > candidate->selectLength();
                 return completion &&
                        !takeCompletionSlot(remainingEnglishCompletions);
             }
@@ -2726,7 +2797,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                               [&](std::string_view word) {
                                   const bool completion =
                                       context.useShuangpin() &&
-                                      word.size() > pyBeforeCursor.size();
+                                      effectiveEnglishLength(word) >
+                                          pyBeforeCursor.size();
                                   return isCommonEnglish(word, completion) ||
                                          englishFrequency(word) > 0;
                               });
@@ -2734,9 +2806,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             if (auto *spell = dynamic_cast<SpellCandidateWord *>(candidate.get())) {
                 const bool rare = kind == CandidateKind::RareEnglish;
                 spell->setRareEnglish(rare);
+                const auto matchedLength = spell->matchedLength();
                 const bool tooLong =
-                    candidateString.size() >
-                    maxEnglishLengthOnFirstPage(pyBeforeCursor.size());
+                    matchedLength > maxEnglishLengthOnFirstPage(
+                                        pyBeforeCursor.size());
                 if (rare || tooLong || std::exchange(firstPageEnglish, true)) {
                     spell->deferFromFirstPage();
                 }

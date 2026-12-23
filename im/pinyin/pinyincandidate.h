@@ -222,18 +222,21 @@ class SpellCandidateWord : public PinyinAbstractCandidateWord,
                            public InsertableAsCustomPhraseInterface {
 public:
     SpellCandidateWord(PinyinEngine *engine, std::string word,
-                       size_t inputLength, CandidateOrder order);
+                       size_t inputLength, CandidateOrder order,
+                       size_t matchedLength = 0);
 
     void select(InputContext *inputContext) const override;
 
     std::string customPhraseString() const override { return word_; }
     bool isRareEnglish() const { return rareEnglish_; }
+    size_t matchedLength() const { return matchedLength_; }
     void setRareEnglish(bool rare) { rareEnglish_ = rare; }
 
 private:
     PinyinEngine *engine_;
     std::string word_;
     bool rareEnglish_ = false;
+    size_t matchedLength_ = 0;
 };
 
 class PinyinCandidateWord : public PinyinAbstractCandidateWord,

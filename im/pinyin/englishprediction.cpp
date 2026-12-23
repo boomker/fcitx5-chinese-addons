@@ -326,7 +326,7 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
                 continue;
             }
             EnglishPrediction prediction{ref.len ? lowerAscii(text) : key,
-                                         entry.weight};
+                                         entry.weight, length};
             if (accept && !accept(prediction)) {
                 continue;
             }

@@ -341,9 +341,10 @@ void SymbolCandidateWord::selectSymbol(InputContext *inputContext,
 }
 
 SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,
-                                       size_t inputLength, CandidateOrder order)
+                                       size_t inputLength, CandidateOrder order,
+                                       size_t matchedLength)
     : PinyinAbstractCandidateWord(inputLength, order), engine_(engine),
-      word_(std::move(word)) {
+      word_(std::move(word)), matchedLength_(matchedLength ? matchedLength : inputLength) {
     setText(Text(word_));
 }
 
