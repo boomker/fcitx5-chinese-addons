@@ -11,6 +11,7 @@
 #include <istream>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -42,6 +43,10 @@ public:
     using LearnedFrequencies = std::unordered_map<std::string, int32_t>;
 
     bool load(std::istream &stream);
+    // Look up a lowercase spelling without suggesting completions.
+    bool contains(std::string_view word) const {
+        return !exactMatches(word).empty();
+    }
     static size_t wildcardPosition(const std::vector<std::string> &letters);
     // Apply the filter before ranking. With a preferred length, take up to
     // limit matches in each length group and return the preferred group first.
@@ -57,6 +62,7 @@ public:
           bool exactOnly = false) const;
 
 private:
+    std::span<const uint32_t> exactMatches(std::string_view word) const;
     std::vector<EnglishPrediction> words_;
     std::array<std::map<size_t, std::vector<uint32_t>>, 128> wordsByInitial_;
 };

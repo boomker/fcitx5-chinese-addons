@@ -2128,6 +2128,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         auto &inputPanel = inputContext->inputPanel();
         // Update candidate
         const auto &pinyinCandidates = context.candidatesToCursor();
+        const bool exactComposition =
+            context.cursor() == context.size() &&
+            context.selectedLength() == 0 &&
+            !context.hasSelectedSyllable(0, context.size());
         std::vector<std::string> codeCandidates;
         std::unordered_set<std::string> codeCandidateSet;
 #if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
@@ -2135,10 +2139,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         // the entry point and would log an error if we called it there.
         // Keep the exact whole buffer: neither decoded text, the cursor view,
         // nor a compact layout's projected keys identify a shortcut.
-        const bool exactComposition =
-            context.cursor() == context.size() &&
-            context.selectedLength() == 0 &&
-            !context.hasSelectedSyllable(0, context.size());
         std::optional<std::string> exactCode;
         if (state->compactLayout_ && state->groupedInput_ &&
             state->literalInput_.empty() && !state->englishInput_ &&
@@ -2197,9 +2197,15 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         const bool twoKey = isTwoKeyShuangpin(context, pyBeforeCursor);
         const bool hasUpper =
             std::ranges::any_of(pyBeforeCursor, charutils::isupper);
-        const bool exactCommonEnglish =
+        // Complete Shuangpin pairs can suppress spelling suggestions even
+        // when the entire 26-key input is a dictionary word (or-an-ge).
+        const bool exactEnglish =
             !state->groupedInput_ && *config_.spellEnabled &&
-            isCommonShortEnglishWord(pyBeforeCursor);
+            (isCommonShortEnglishWord(pyBeforeCursor) ||
+             (context.useShuangpin() && !state->compactLayout_ &&
+              exactComposition && pyBeforeCursor.size() >= 2 &&
+              std::ranges::all_of(pyBeforeCursor, charutils::islower) &&
+              englishPredictor().contains(pyBeforeCursor)));
         const auto isCommonEnglish = [&](std::string_view word,
                                          bool automaticCompletion = false) {
             return hasUpper || isCommonShortEnglishWord(word) ||
@@ -2228,7 +2234,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             }
         }
         if (pinyinCandidates.empty() && !correction &&
-            groupedSpellCandidates.empty() && !exactCommonEnglish &&
+            groupedSpellCandidates.empty() && !exactEnglish &&
             codeCandidates.empty()) {
             break;
         }
@@ -2350,9 +2356,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 context.preeditWithCursor(libime::PinyinPreeditMode::RawText);
             const auto [parsedUpper, engNess] =
                 englishNess(parsedPy, context.useShuangpin());
-            // A short English word can also be valid Chinese syllable codes.
             std::vector<std::string> spellHints;
-            if (exactCommonEnglish) {
+            if (exactEnglish) {
                 spellHints.push_back(pyBeforeCursor);
             }
             if (engNess && spell() && parsedPyCursor >= selectedSentence.size() &&

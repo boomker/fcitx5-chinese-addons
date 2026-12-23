@@ -108,6 +108,26 @@ void EnglishInputCase::apply(std::string &word) const {
     }
 }
 
+std::span<const uint32_t>
+EnglishPredictor::exactMatches(std::string_view word) const {
+    if (word.empty()) {
+        return {};
+    }
+    const auto initial = static_cast<unsigned char>(word.front());
+    if (initial >= wordsByInitial_.size()) {
+        return {};
+    }
+    const auto &lengths = wordsByInitial_[initial];
+    const auto bucket = lengths.find(word.size());
+    if (bucket == lengths.end()) {
+        return {};
+    }
+    const auto wordForIndex = [this](uint32_t index) -> std::string_view {
+        return words_[index].word;
+    };
+    return std::ranges::equal_range(bucket->second, word, {}, wordForIndex);
+}
+
 size_t EnglishPredictor::wildcardPosition(
     const std::vector<std::string> &letters) {
     return std::ranges::find(letters, "*") - letters.begin();
@@ -193,21 +213,7 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
             !matches(word)) {
             continue;
         }
-        const auto initial = static_cast<unsigned char>(word.front());
-        if (initial >= wordsByInitial_.size()) {
-            continue;
-        }
-        const auto &lengths = wordsByInitial_[initial];
-        const auto bucket = lengths.find(word.size());
-        if (bucket == lengths.end()) {
-            continue;
-        }
-        const auto entries = std::ranges::equal_range(
-            bucket->second, std::string_view(word), {},
-            [this](uint32_t index) -> std::string_view {
-                return words_[index].word;
-            });
-        for (const auto index : entries) {
+        for (const auto index : exactMatches(word)) {
             const auto &entry = words_[index];
             if (!accept || accept(entry)) {
                 learnedMatches[isLonger(entry)].push_back({&entry, frequency});
