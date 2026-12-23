@@ -2365,6 +2365,16 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 auto results = spell()->call<ISpell::hintWithProvider>(
                     "en", SpellProvider::Custom, pyBeforeCursor, engNess);
 
+                // Spell preserves dictionary casing (e.g. YWCA). Lowercase
+                // pinyin input uses lowercase candidates and history keys.
+                if (!parsedUpper) {
+                    for (auto &word : results) {
+                        for (auto &letter : word) {
+                            letter = charutils::tolower(letter);
+                        }
+                    }
+                }
+
                 // Our hint doesn't work well with mixed case, so, always put a
                 // word as is.
                 if (parsedUpper && !pyBeforeCursor.empty()) {
@@ -2918,7 +2928,7 @@ const FrequentEnglishWords &PinyinEngine::frequentEnglishWords() {
         frequentEnglishWords_ = std::make_unique<FrequentEnglishWords>();
         // The dictionary that the English candidates are looked up in.
         const auto file = StandardPaths::global().open(
-            StandardPathsType::PkgData, "spell/en_dict.fscd",
+            StandardPathsType::PkgData, "spell/en_predict.fscd",
             StandardPathsMode::System);
         if (file.isValid()) {
             IFDStreamBuf buffer(file.fd());
@@ -2935,18 +2945,18 @@ const EnglishPredictor &PinyinEngine::englishPredictor() {
     if (!englishPredictor_) {
         englishPredictor_ = std::make_unique<EnglishPredictor>();
         const auto file = StandardPaths::global().open(
-            StandardPathsType::PkgData, "spell/en_dict.fscd",
+            StandardPathsType::PkgData, "spell/en_predict.fscd",
             StandardPathsMode::System);
         if (file.isValid()) {
             IFDStreamBuf buffer(file.fd());
             std::istream in(&buffer);
             if (!englishPredictor_->load(in)) {
                 FCITX_WARN() << "Unable to load grouped English dictionary: "
-                                "invalid spell/en_dict.fscd";
+                                "invalid spell/en_predict.fscd";
             }
         } else {
             FCITX_WARN() << "Unable to open grouped English dictionary: "
-                            "spell/en_dict.fscd";
+                            "spell/en_predict.fscd";
         }
     }
     return *englishPredictor_;

@@ -147,7 +147,7 @@ bool isCommonShortEnglishWord(std::string_view word);
 // The words of the spell checker's English dictionary that are used often.
 class FrequentEnglishWords {
 public:
-    // Read a dictionary in the format of spell/en_dict.fscd. Malformed data
+    // Read a dictionary in the format of spell/en_predict.fscd. Malformed data
     // leaves the words that were read up to that point.
     void load(std::string_view data);
 
