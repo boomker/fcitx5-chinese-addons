@@ -1911,18 +1911,17 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         }
         for (const char initial : letters.front()) {
             prefix.front() = casing.letter(initial, 0);
+            // "wel" can match both "well" and "we'll". History stores the
+            // committed text, so look up their shared prefix in this case.
+            const auto fixed = std::string_view(prefix).substr(
+                0, englishPredictor().historyPrefixLength(prefix));
             for (const auto &[word, frequency] :
-                 history.rawUnigramFrequencies(prefix)) {
+                 history.rawUnigramFrequencies(fixed)) {
                 std::string lower = word;
-                bool sameCase = true;
-                for (size_t i = 0; i < word.size(); ++i) {
-                    if (word[i] != casing.letter(word[i], i, word.size())) {
-                        sameCase = false;
-                        break;
-                    }
-                    lower[i] = charutils::tolower(word[i]);
-                }
-                if (sameCase) {
+                casing.apply(lower);
+                if (lower == word) {
+                    std::ranges::transform(lower, lower.begin(),
+                                           charutils::tolower);
                     frequencies.try_emplace(std::move(lower), frequency);
                 }
             }
@@ -2210,7 +2209,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                                          bool automaticCompletion = false) {
             return hasUpper || isCommonShortEnglishWord(word) ||
                    (!twoKey &&
-                    frequentEnglishWords().contains(word, automaticCompletion));
+                    englishPredictor().isCommon(word, automaticCompletion));
         };
         std::vector<EnglishPrediction> groupedSpellCandidates;
         if (state->groupedInput_ && *config_.spellEnabled &&
@@ -2226,7 +2225,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 groupedSpellCandidates = englishPredictor().match(
                     letters, maxGroupedSpellCandidates,
                     [&](const EnglishPrediction &match) {
-                        return isCommonEnglish(match.word);
+                        // The matching trie entry already carries its cost.
+                        return hasUpper || isCommonShortEnglishWord(match.word) ||
+                               (!twoKey && match.isCommon());
                     },
                     maxEnglishLengthOnFirstPage(letters.size()),
                     englishFrequencies(letters, {}),
@@ -2923,40 +2924,20 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
     inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
 }
 
-const FrequentEnglishWords &PinyinEngine::frequentEnglishWords() {
-    if (!frequentEnglishWords_) {
-        frequentEnglishWords_ = std::make_unique<FrequentEnglishWords>();
-        // The dictionary that the English candidates are looked up in.
-        const auto file = StandardPaths::global().open(
-            StandardPathsType::PkgData, "spell/en_predict.fscd",
-            StandardPathsMode::System);
-        if (file.isValid()) {
-            IFDStreamBuf buffer(file.fd());
-            std::istream in(&buffer);
-            const std::string data{std::istreambuf_iterator<char>(in),
-                                   std::istreambuf_iterator<char>()};
-            frequentEnglishWords_->load(data);
-        }
-    }
-    return *frequentEnglishWords_;
-}
-
 const EnglishPredictor &PinyinEngine::englishPredictor() {
     if (!englishPredictor_) {
         englishPredictor_ = std::make_unique<EnglishPredictor>();
         const auto file = StandardPaths::global().open(
-            StandardPathsType::PkgData, "spell/en_predict.fscd",
+            StandardPathsType::PkgData, "spell/en_dict.fscd",
             StandardPathsMode::System);
         if (file.isValid()) {
-            IFDStreamBuf buffer(file.fd());
-            std::istream in(&buffer);
-            if (!englishPredictor_->load(in)) {
+            if (!englishPredictor_->load(file)) {
                 FCITX_WARN() << "Unable to load grouped English dictionary: "
-                                "invalid spell/en_predict.fscd";
+                                "invalid spell/en_dict.fscd";
             }
         } else {
             FCITX_WARN() << "Unable to open grouped English dictionary: "
-                            "spell/en_predict.fscd";
+                            "spell/en_dict.fscd";
         }
     }
     return *englishPredictor_;

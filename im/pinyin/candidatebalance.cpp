@@ -5,14 +5,13 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <fcitx-utils/charutils.h>
 #include <initializer_list>
 #include <iterator>
 #include <numeric>
 #include <span>
-#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace fcitx {
@@ -571,51 +570,6 @@ bool isCommonShortEnglishWord(std::string_view word) {
     std::ranges::transform(word, buffer.begin(), charutils::tolower);
     return std::ranges::binary_search(
         commonShortEnglishWords, std::string_view(buffer.data(), word.size()));
-}
-
-void FrequentEnglishWords::load(std::string_view data) {
-    // About the 12000 most frequent words of the dictionary reach this
-    // weight. Rarer ones are mostly names, abbreviations and obscure words.
-    constexpr unsigned minWeight = 50000;
-    constexpr size_t minLength = 5;
-    constexpr std::string_view magic = "FSCD0000";
-
-    words_.clear();
-    // The magic is followed by the number of words, which is not needed.
-    if (!data.starts_with(magic) ||
-        data.size() < magic.size() + sizeof(uint32_t)) {
-        return;
-    }
-    data.remove_prefix(magic.size() + sizeof(uint32_t));
-    // Each entry is a little endian 16 bit weight and a NUL terminated word.
-    while (data.size() > sizeof(uint16_t)) {
-        const unsigned weight =
-            static_cast<uint8_t>(data[0]) | static_cast<uint8_t>(data[1]) << 8;
-        data.remove_prefix(sizeof(uint16_t));
-        const auto length = data.find('\0');
-        if (length == std::string_view::npos) {
-            break;
-        }
-        if (weight >= minWeight && length >= minLength) {
-            auto &word =
-                words_.emplace_back(data.substr(0, length), weight).first;
-            std::ranges::transform(word, word.begin(), charutils::tolower);
-        }
-        data.remove_prefix(length + 1);
-    }
-    std::ranges::sort(words_);
-}
-
-bool FrequentEnglishWords::contains(std::string_view word,
-                                    bool automaticCompletion) const {
-    // A short prefix can match many words. Limit homepage completions to
-    // roughly the 4,000 most frequent longer words in the bundled dictionary.
-    constexpr unsigned minCompletionWeight = 62000;
-    auto key = std::pair{std::string(word),
-                         automaticCompletion ? minCompletionWeight : 0u};
-    std::ranges::transform(key.first, key.first.begin(), charutils::tolower);
-    const auto match = std::ranges::lower_bound(words_, key);
-    return match != words_.end() && match->first == key.first;
 }
 
 } // namespace fcitx

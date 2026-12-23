@@ -6,9 +6,7 @@
 
 #include <cstddef>
 #include <span>
-#include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 namespace fcitx {
@@ -143,22 +141,6 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
 
 // Whether word is an everyday English word of two to four letters.
 bool isCommonShortEnglishWord(std::string_view word);
-
-// The words of the spell checker's English dictionary that are used often.
-class FrequentEnglishWords {
-public:
-    // Read a dictionary in the format of spell/en_predict.fscd. Malformed data
-    // leaves the words that were read up to that point.
-    void load(std::string_view data);
-
-    // Look up the word ignoring case. Only words of at least five letters are
-    // kept. Homepage completions require a higher dictionary weight.
-    bool contains(std::string_view word,
-                  bool automaticCompletion = false) const;
-
-private:
-    std::vector<std::pair<std::string, unsigned>> words_;
-};
 
 } // namespace fcitx
 

@@ -11,7 +11,6 @@
 #include <iterator>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 using namespace fcitx;
@@ -605,52 +604,6 @@ void testCommonShortEnglishWord() {
     }
 }
 
-std::string
-spellDictionary(const std::vector<std::pair<uint16_t, std::string>> &words) {
-    std::string result = "FSCD0000";
-    const auto size = static_cast<uint32_t>(words.size());
-    for (unsigned i = 0; i < sizeof(uint32_t); i++) {
-        result.push_back(static_cast<char>((size >> (i * 8)) & 0xff));
-    }
-    for (const auto &[weight, word] : words) {
-        result.push_back(static_cast<char>(weight & 0xff));
-        result.push_back(static_cast<char>(weight >> 8));
-        result.append(word);
-        result.push_back('\0');
-    }
-    return result;
-}
-
-void testFrequentEnglishDictionary() {
-    FrequentEnglishWords words;
-    const auto dictionary = spellDictionary({{65535, "Hello"},
-                                             {50000, "world"},
-                                             {49999, "obscure"},
-                                             {65535, "ok"},
-                                             {60000, "alpha"},
-                                             {61999, "dakota"},
-                                             {62000, "online"}});
-    words.load(dictionary);
-    for (std::string_view word : {"hello", "HELLO", "World", "alpha"}) {
-        FCITX_ASSERT(words.contains(word)) << word;
-    }
-    for (std::string_view word : {"obscure", "ok", "missing", ""}) {
-        FCITX_ASSERT(!words.contains(word)) << word;
-    }
-    FCITX_ASSERT(words.contains("Dakota"));
-    FCITX_ASSERT(!words.contains("Dakota", true));
-    FCITX_ASSERT(words.contains("ONLINE", true));
-    // Truncated entries must not produce a partial word or discard earlier
-    // complete entries. Bad headers must clear a previous dictionary load.
-    words.load(dictionary + std::string("\xff\xffunfinished", 12));
-    FCITX_ASSERT(words.contains("hello"));
-    FCITX_ASSERT(!words.contains("unfinished"));
-    words.load("not-a-spell-dictionary");
-    FCITX_ASSERT(!words.contains("hello"));
-    words.load("FSCD0000");
-    FCITX_ASSERT(!words.contains("hello"));
-}
-
 } // namespace
 
 void testLengthMatchedRecoveryKeepsTheFirstSlot() {
@@ -714,6 +667,5 @@ int main() {
     testPreferredCorrectionPreservesIntermediatePinnedSlots();
     testAbbreviationOrderIsCompleteAndStable();
     testCommonShortEnglishWord();
-    testFrequentEnglishDictionary();
     return 0;
 }

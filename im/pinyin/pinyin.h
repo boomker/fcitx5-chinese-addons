@@ -443,7 +443,6 @@ FCITX_CONFIGURATION(
 struct EventSourceTime;
 class CandidateList;
 class CandidateWord;
-class FrequentEnglishWords;
 class PinyinEngine;
 
 enum class PinyinMode { Normal, ForgetCandidate, Punctuation };
@@ -606,7 +605,6 @@ public:
 private:
     bool shouldLearn(const InputContext *inputContext) const;
     // Loaded when first asked for.
-    const FrequentEnglishWords &frequentEnglishWords();
     const EnglishPredictor &englishPredictor();
 
     void cloudPinyinSelected(InputContext *inputContext,
@@ -722,7 +720,6 @@ private:
     std::unique_ptr<HandlerTableEntry<EventHandler>> candidateViewportEvent_;
     CustomPhraseDict customPhrase_;
     SymbolDict symbols_;
-    std::unique_ptr<FrequentEnglishWords> frequentEnglishWords_;
     std::unique_ptr<EnglishPredictor> englishPredictor_;
     WorkerThread worker_;
     std::list<std::unique_ptr<TaskToken>> persistentTask_;

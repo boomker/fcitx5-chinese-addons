@@ -4,14 +4,12 @@
 #ifndef _PINYIN_ENGLISHPREDICTION_H_
 #define _PINYIN_ENGLISHPREDICTION_H_
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <istream>
-#include <map>
+#include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -19,9 +17,12 @@
 
 namespace fcitx {
 
+class UnixFD;
+
 struct EnglishPrediction {
     std::string word;
-    unsigned frequency;
+    uint16_t cost;
+    bool isCommon(bool automaticCompletion = false) const;
 };
 
 // Match case before the wildcard by position and after it from the word end.
@@ -42,11 +43,17 @@ class EnglishPredictor {
 public:
     using LearnedFrequencies = std::unordered_map<std::string, int32_t>;
 
+    EnglishPredictor();
+    ~EnglishPredictor();
+
+    bool load(const UnixFD &fd);
     bool load(std::istream &stream);
-    // Look up a lowercase spelling without suggesting completions.
-    bool contains(std::string_view word) const {
-        return !exactMatches(word).empty();
-    }
+    // Only literal lowercase spellings qualify for raw Shuangpin insertion.
+    bool contains(std::string_view word) const;
+    // Keep the history prefix common to the typed key and any contraction.
+    size_t historyPrefixLength(std::string_view prefix) const;
+    bool isCommon(std::string_view word,
+                  bool automaticCompletion = false) const;
     static size_t wildcardPosition(const std::vector<std::string> &letters);
     // Apply the filter before ranking. With a preferred length, take up to
     // limit matches in each length group and return the preferred group first.
@@ -62,9 +69,8 @@ public:
           bool exactOnly = false) const;
 
 private:
-    std::span<const uint32_t> exactMatches(std::string_view word) const;
-    std::vector<EnglishPrediction> words_;
-    std::array<std::map<size_t, std::vector<uint32_t>>, 128> wordsByInitial_;
+    struct Dictionary;
+    std::unique_ptr<Dictionary> dictionary_;
 };
 
 } // namespace fcitx
