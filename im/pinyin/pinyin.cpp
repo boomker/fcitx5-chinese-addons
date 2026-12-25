@@ -1107,23 +1107,24 @@ void PinyinEngine::initPredict(InputContext *inputContext) {
     // clear state no matter what.
     state->predictWords_.reset();
     auto &context = state->context_;
+    // PinyinContext::state() may reference internal WordNode objects. Compute
+    // prediction results before appending the selected words to the context.
     auto lmState = context.state();
     auto selected = context.selectedWordsWithPinyin();
+    std::optional<
+        std::vector<std::pair<std::string, libime::PinyinPredictionSource>>>
+        words;
+    if (!selected.empty() && *config_.predictionEnabled) {
+        words = prediction_.predict(lmState, selected, *config_.predictionSize);
+    }
     if (*config_.keepCurrentContext) {
-        context.appendContextWordsWithPinyin(context.selectedWordsWithPinyin());
+        context.appendContextWordsWithPinyin(selected);
     }
-    if (selected.empty()) {
-        return;
-    }
-    if (!*config_.predictionEnabled) {
+    if (selected.empty() || !*config_.predictionEnabled) {
         return;
     }
 
-    const auto selectPinyin = context.selectedWordsWithPinyin();
-
-    auto words =
-        prediction_.predict(lmState, selected, *config_.predictionSize);
-    if (auto candidateList = predictCandidateList(this, words)) {
+    if (auto candidateList = predictCandidateList(this, *words)) {
         auto &inputPanel = inputContext->inputPanel();
         state->predictWords_ = std::move(selected);
         inputPanel.setCandidateList(std::move(candidateList));
