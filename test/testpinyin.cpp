@@ -1530,6 +1530,7 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
             FCITX_ASSERT(state->context_.syllableSelected(0, 2));
             FCITX_ASSERT(ic->inputPanel().preedit().toString() ==
                          (fullPinyin ? "bai" : "bd"));
+            FCITX_ASSERT(state->context_.userInput() == "bd");
             frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"),
                                                     false);
             FCITX_ASSERT(!state->context_.syllableSelected(0, 2));

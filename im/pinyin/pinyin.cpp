@@ -1299,7 +1299,7 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
             return context.preeditWithCursor(
                 *config_.showActualPinyinInPreedit
                     ? libime::PinyinPreeditMode::Pinyin
-                    : libime::PinyinPreeditMode::RawText,
+                    : libime::PinyinPreeditMode::ConfirmedPinyin,
                 shownSyllables);
         }
     }
@@ -3065,6 +3065,15 @@ PinyinEngine::PinyinEngine(Instance *instance)
         ime_->dict()->load(libime::PinyinDictionary::SystemDict,
                            LIBIME_INSTALL_PKGDATADIR "/sc.dict",
                            libime::PinyinDictFormat::Binary);
+    }
+    // The language model counts all readings of 侧 together. Give its rare
+    // zhai reading the same ceiling as the traditional form 側.
+    constexpr auto systemDict = libime::PinyinDictionary::SystemDict;
+    if (const auto cost = ime_->dict()->lookupWord(systemDict, "zhai", "侧")) {
+        const auto rare = ime_->dict()->lookupWord(systemDict, "zhai", "側");
+        if (rare && *cost > *rare) {
+            ime_->dict()->addWord(systemDict, "zhai", "侧", *rare);
+        }
     }
     prediction_.setUserLanguageModel(ime_->model());
     prediction_.setPinyinDictionary(ime_->dict());
