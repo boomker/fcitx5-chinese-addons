@@ -2522,6 +2522,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         const auto ordinaryBegin = candidates.size();
         size_t preferredEnd = ordinaryBegin;
         std::optional<float> decodedCorrectionScore;
+        const bool groupedPair = twoKey && state->groupedInput_;
+        std::unordered_map<std::string, size_t> groupedCharacterSlots;
         PhraseReadingCache phraseReadingCache{
             pinyinhelper(), fallbackLookup_, {}, {}};
         for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
@@ -2576,9 +2578,23 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                                            phraseReadingCache)) {
                 continue;
             }
+            // A single character may match both keys or just the initial.
+            // Keep its rank, but prefer the path that consumes the whole pair.
+            size_t slot = candidates.size();
+            if (groupedPair && !pinned && utf8::length(candidateString) == 1) {
+                const auto [pos, inserted] =
+                    groupedCharacterSlots.try_emplace(candidateString, slot);
+                if (!inserted) {
+                    slot = pos->second;
+                    if (candidateLength <= candidates[slot]->selectLength()) {
+                        continue;
+                    }
+                    order = candidates[slot]->sortOrder();
+                }
+            }
             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
                 this, inputContext, Text(std::move(candidateString)),
-                candidate.sentence().back()->to()->index(), idx, order);
+                candidateLength, idx, order);
             pinyinCandidate->setPinyinInComment();
             if (!pinned) {
                 if (!state->compactLayout_ && !state->groupedInput_ &&
@@ -2601,6 +2617,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     pinyinCandidate->setCustomPhrase();
                 }
                 iter->second = std::move(pinyinCandidate);
+            } else if (slot < candidates.size()) {
+                candidates[slot] = std::move(pinyinCandidate);
             } else if (preferPairs &&
                        preferredEnd - ordinaryBegin < frontSize &&
                        matchesCompletePairs(candidate, pyBeforeCursor)) {
@@ -2702,6 +2720,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             std::vector<std::string> lua;
             const std::vector<std::string> *symbols = nullptr;
         };
+        std::vector<std::string> groupedOrSymbols;
         const auto extrasFor = [&](const PinyinAbstractCandidateWord &candidate,
                                    const std::string &candidateString) {
             CandidateExtras extras;
@@ -2720,6 +2739,13 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
 #endif
             if (*config_.symbolsEnabled) {
                 extras.symbols = symbols_.lookup(candidateString);
+                // Filter before counting and folding symbols. The shared
+                // dictionary still offers logical OR for ordinary pinyin.
+                if (groupedPair && candidateString == "或" && extras.symbols) {
+                    groupedOrSymbols = *extras.symbols;
+                    std::erase(groupedOrSymbols, "∨");
+                    extras.symbols = &groupedOrSymbols;
+                }
             }
             return extras;
         };

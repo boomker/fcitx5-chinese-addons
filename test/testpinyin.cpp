@@ -59,6 +59,7 @@ namespace {
 std::unique_ptr<EventSourceTime> endTestEvent;
 void testPunctuationPart2(Instance *instance);
 void confirmGroupedSyllable(InputContext *ic, std::string_view syllable);
+std::vector<std::string> allCandidateTexts(InputContext *ic);
 
 int findCandidate(InputContext *ic, std::string_view word) {
     auto candList = ic->inputPanel().candidateList();
@@ -420,15 +421,17 @@ void sendGroupedInput(AddonInstance *frontend, InputContext *ic,
 }
 
 void configureGroupedShuangpin(Instance *instance, InputContext *ic,
-                               std::string_view profile) {
+                               std::string_view profile,
+                               int partialSpLength = 4) {
     instance->setCurrentInputMethod(ic, "shuangpin", true);
     RawConfig config;
     config.setValueByPath("ShuangpinProfile", std::string(profile));
     config.setValueByPath("Prediction", "False");
     config.setValueByPath("PinyinInPreedit", "False");
     config.setValueByPath("PreeditMode", "Composing pinyin");
-    // Keep the historical threshold explicit; dedicated tests cover 0/2.
-    config.setValueByPath("PartialSpLength", "4");
+    // Keep the historical threshold explicit for existing tests. The two-key
+    // regression below passes 2 to exercise the device configuration.
+    config.setValueByPath("PartialSpLength", std::to_string(partialSpLength));
     config.setValueByPath("Fuzzy/NG_GN", "True");
     config.setValueByPath("CompactTypoDefaultApplied", "True");
     // Keep Android's saved QWERTY preference enabled. Compact layouts must
@@ -448,6 +451,40 @@ void testGroupedShuangpinSchemes(Instance *instance) {
             const auto uuid = frontend->call<ITestFrontend::createInputContext>(
                 "grouped-scheme");
             auto *ic = instance->inputContextManager().findByUUID(uuid);
+            configureGroupedShuangpin(instance, ic, profile, 2);
+
+            sendGroupedInput(frontend, ic, "sw");
+            auto groupedWords = allCandidateTexts(ic);
+            FCITX_ASSERT(std::ranges::count(groupedWords, "的") == 1)
+                << groupedWords;
+            frontend->call<ITestFrontend::pushCommitExpectation>("的");
+            findAndSelectCandidate(ic, "的");
+            FCITX_ASSERT(ic->inputPanel().empty());
+            ic->reset();
+
+            sendGroupedInput(frontend, ic, "lw");
+            groupedWords = allCandidateTexts(ic);
+            FCITX_ASSERT(std::ranges::count(groupedWords, "了") == 1)
+                << groupedWords;
+            frontend->call<ITestFrontend::pushCommitExpectation>("了");
+            findAndSelectCandidate(ic, "了");
+            FCITX_ASSERT(ic->inputPanel().empty());
+            ic->reset();
+
+            sendGroupedInput(frontend, ic, "hi");
+            groupedWords = allCandidateTexts(ic);
+            FCITX_ASSERT(findCandidate(ic, "或") >= 0) << groupedWords;
+            FCITX_ASSERT(std::ranges::find(groupedWords, "∨") ==
+                         groupedWords.end())
+                << groupedWords;
+            FCITX_ASSERT(std::ranges::find(groupedWords, "v") ==
+                         groupedWords.end())
+                << groupedWords;
+            frontend->call<ITestFrontend::pushCommitExpectation>("或");
+            findAndSelectCandidate(ic, "或");
+            FCITX_ASSERT(ic->inputPanel().empty());
+            ic->reset();
+
             configureGroupedShuangpin(instance, ic, profile);
 
             sendGroupedInput(frontend, ic, nihao);
@@ -464,6 +501,19 @@ void testGroupedShuangpinSchemes(Instance *instance) {
                 findAndSelectCandidate(ic, "应");
             }
         }
+
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "full-pinyin-symbol");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+        for (const char key : std::string_view("huo")) {
+            frontend->call<ITestFrontend::keyEvent>(
+                uuid, Key(std::string(1, key)), false);
+        }
+        const auto pinyinWords = allCandidateTexts(ic);
+        FCITX_ASSERT(findCandidate(ic, "或") >= 0) << pinyinWords;
+        FCITX_ASSERT(findCandidate(ic, "∨") >= 0) << pinyinWords;
+        ic->reset();
     });
 }
 
