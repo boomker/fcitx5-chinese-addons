@@ -1296,10 +1296,14 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
                 prefix.size() + context.cursor() - context.selectedLength()};
         }
         if (!state->groupedInput_) {
+            const bool inlinePreedit =
+                *config_.preeditMode == PreeditMode::ComposingPinyin &&
+                inputContext->capabilityFlags().test(CapabilityFlag::Preedit);
             return context.preeditWithCursor(
                 *config_.showActualPinyinInPreedit
                     ? libime::PinyinPreeditMode::Pinyin
-                    : libime::PinyinPreeditMode::ConfirmedPinyin,
+                : inlinePreedit ? libime::PinyinPreeditMode::ConfirmedPinyin
+                                : libime::PinyinPreeditMode::ConfirmedPinyinPanel,
                 shownSyllables);
         }
     }
@@ -1313,6 +1317,7 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
         size_t end;
         libime::PinyinInitial initial;
         libime::PinyinFinal final;
+        bool confirmed = false;
     };
     std::map<size_t, Syllable> syllables;
     const auto collect = [&input](const libime::SentenceResult &result,
@@ -1407,6 +1412,15 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
         }
     }
 
+    // The best sentence can stop before a confirmed pair. Its reading and
+    // boundaries still belong to the composition, even without a word match.
+    if (state->groupedInput_) {
+        for (const auto &[from, to, reading] : context.confirmedSyllables()) {
+            syllables.insert_or_assign(
+                from, Syllable{to, reading.initial(), reading.final(), true});
+        }
+    }
+
     auto text = context.selectedSentence();
     std::vector<size_t> cursorPositions(input.size() + 1, text.size());
     bool previousSyllable = false;
@@ -1421,8 +1435,9 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
             to = span->second.end;
             const auto &syllable = span->second;
             const auto code = input.substr(from, to - from);
-            const auto final = code.size() == 1 ? libime::PinyinFinal::Invalid
-                                                : syllable.final;
+            const auto final = code.size() == 1 && !syllable.confirmed
+                                   ? libime::PinyinFinal::Invalid
+                                   : syllable.final;
             if (*config_.showActualPinyinInPreedit) {
                 shown = libime::PinyinEncoder::initialFinalToPinyinString(
                     syllable.initial, final);

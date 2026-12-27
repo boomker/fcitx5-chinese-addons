@@ -682,7 +682,11 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
     const auto pending = context.nextSyllableOffset();
     auto input = std::string_view(context.userInput());
     auto tailEnd = input.size();
-    while (tailEnd > pending && input[tailEnd - 1] == '\'') {
+    // The right endpoint follows the unconfirmed input, even across
+    // separators and multiple confirmations made in reverse order.
+    while (tailEnd > pending &&
+           (input[tailEnd - 1] == '\'' ||
+            context.hasSelectedSyllable(tailEnd - 1, tailEnd))) {
         --tailEnd;
     }
     const auto isComplete = [](libime::PinyinFinal final) {
@@ -839,9 +843,15 @@ std::vector<CandidateAction> PinyinTabbedCandidateList::preeditSyllableActions(
         }
     }
     const auto headSize = actions.size();
-    // Short preedits share identical endpoint alternatives. Longer preedits
-    // retain a separate action for each end, using the displayed segmentation.
-    if (syllables.size() >= 3) {
+    // Long Shuangpin compositions retain separate endpoints even when the
+    // last two pending pairs share a label. Full pinyin shares alternatives
+    // when only two positions remain, regardless of confirmation order.
+    if (syllables.size() >= 3 &&
+        (context.useShuangpin() ||
+         std::ranges::count_if(syllables, [&](const auto &span) {
+             return span.from >= pending && span.to <= tailEnd &&
+                    !context.hasSelectedSyllable(span.from, span.to);
+         }) >= 3)) {
         labels.clear();
     }
     for (const auto &[range, choices] : groups) {

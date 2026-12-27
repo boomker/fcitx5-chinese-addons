@@ -1396,6 +1396,49 @@ void testCustomShuangpinRawCodeIsNotFullPinyin(Instance *instance) {
     });
 }
 
+void testUnmappedShuangpinConfirmation(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "unmapped-shuangpin-confirmation");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->focusIn();
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        auto &context = ic->propertyAs<PinyinState>("pinyinState")->context_;
+        auto *ime = context.ime();
+        const auto profile = ime->shuangpinProfile();
+        const auto flags = ime->fuzzyFlags();
+        std::istringstream scheme("=*\nai=d\n");
+        ime->setShuangpinProfile(
+            std::make_shared<libime::ShuangpinProfile>(scheme));
+        ime->setFuzzyFlags(libime::PinyinFuzzyFlag::Z_ZH);
+        for (const bool inEditor : {false, true}) {
+            ic->setCapabilityFlags(inEditor ? CapabilityFlags(CapabilityFlag::Preedit)
+                                            : CapabilityFlags{});
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("z"), false);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("d"), false);
+            confirmGroupedSyllable(ic, "zhai");
+            FCITX_ASSERT(context.syllableSelected(0, 2));
+            FCITX_ASSERT(context.userInput() == "zd");
+            const auto &panel = ic->inputPanel();
+            if (inEditor) {
+                // The editor can finish composition verbatim on cursor exit.
+                FCITX_ASSERT(panel.clientPreedit().toString() == "zd")
+                    << panel.clientPreedit().toString();
+                FCITX_ASSERT(panel.clientPreedit().cursor() == 2);
+            } else {
+                FCITX_ASSERT(panel.preedit().toString() == "zd✓");
+            }
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"), false);
+            FCITX_ASSERT(!context.syllableSelected(0, 2));
+            FCITX_ASSERT(context.userInput() == "zd");
+            ic->reset();
+        }
+        ime->setFuzzyFlags(flags);
+        ime->setShuangpinProfile(profile);
+    });
+}
+
 void testPolyphonicPhraseReadings(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
         auto *frontend = instance->addonManager().addon("testfrontend");
@@ -2794,6 +2837,7 @@ int main(int argc, char **testArgs) {
         testCustomGroupedShuangpinAtomicConfig(&instance);
         testCustomGroupedShuangpinSyllableActions(&instance);
         testCustomShuangpinRawCodeIsNotFullPinyin(&instance);
+        testUnmappedShuangpinConfirmation(&instance);
         testShuangpinAbbreviatedPreeditIsNotACompleteCode(&instance);
         testCustomGroupedShuangpinSemicolonAndIsolation(&instance);
         instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
@@ -2823,6 +2867,7 @@ int main(int argc, char **testArgs) {
     testCustomGroupedShuangpinAtomicConfig(&instance);
     testCustomGroupedShuangpinSyllableActions(&instance);
     testCustomShuangpinRawCodeIsNotFullPinyin(&instance);
+    testUnmappedShuangpinConfirmation(&instance);
     testShuangpinAbbreviatedPreeditIsNotACompleteCode(&instance);
     testCustomGroupedShuangpinSemicolonAndIsolation(&instance);
     testTwoKeyShuangpinBalance(&instance);
