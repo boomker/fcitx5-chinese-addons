@@ -473,10 +473,13 @@ void testGroupedShuangpinSchemes(Instance *instance) {
 
             sendGroupedInput(frontend, ic, "hi");
             groupedWords = allCandidateTexts(ic);
-            FCITX_ASSERT(findCandidate(ic, "或") >= 0) << groupedWords;
-            FCITX_ASSERT(std::ranges::find(groupedWords, "∨") ==
-                         groupedWords.end())
+            const auto source = findCandidateOrDie(ic, "或");
+            FCITX_ASSERT(std::ranges::count(groupedWords, "∨") == 1)
                 << groupedWords;
+            const auto *bulk = ic->inputPanel().candidateList()->toBulk();
+            const auto &symbol = bulk->candidateFromAll(findCandidate(ic, "∨"));
+            FCITX_ASSERT(symbol.sourceCandidate() ==
+                         &bulk->candidateFromAll(source));
             FCITX_ASSERT(std::ranges::find(groupedWords, "v") ==
                          groupedWords.end())
                 << groupedWords;

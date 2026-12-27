@@ -2720,7 +2720,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             std::vector<std::string> lua;
             const std::vector<std::string> *symbols = nullptr;
         };
-        std::vector<std::string> groupedOrSymbols;
         const auto extrasFor = [&](const PinyinAbstractCandidateWord &candidate,
                                    const std::string &candidateString) {
             CandidateExtras extras;
@@ -2739,13 +2738,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
 #endif
             if (*config_.symbolsEnabled) {
                 extras.symbols = symbols_.lookup(candidateString);
-                // Filter before counting and folding symbols. The shared
-                // dictionary still offers logical OR for ordinary pinyin.
-                if (groupedPair && candidateString == "或" && extras.symbols) {
-                    groupedOrSymbols = *extras.symbols;
-                    std::erase(groupedOrSymbols, "∨");
-                    extras.symbols = &groupedOrSymbols;
-                }
             }
             return extras;
         };
