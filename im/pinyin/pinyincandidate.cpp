@@ -564,8 +564,7 @@ void PinyinActionableCandidateList::triggerAction(
             engine_->forgetCandidate(inputContext_,
                                      pinyinCandidate->candidateIndex());
         } else if (isShuangpinCorrection(candidate)) {
-            engine_->forgetShuangpinSelection(inputContext_,
-                                              candidate.text().toString(),
+            engine_->forgetShuangpinSelection(inputContext_, candidate,
                                               context.isOnFirstPage);
         }
     } break;

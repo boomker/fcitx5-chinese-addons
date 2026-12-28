@@ -560,6 +560,8 @@ public:
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidatePinyinAnnotationOnTop);
     bool candidateIsPreferredFallback(const CandidateWord *candidate) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateIsPreferredFallback);
+    bool candidateIsShuangpinCorrection(const CandidateWord *candidate) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateIsShuangpinCorrection);
     bool candidateIsLua(const CandidateWord *candidate) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateIsLua);
 
@@ -587,7 +589,7 @@ public:
                                    bool correction = false);
     void
     forgetShuangpinSelection(InputContext *inputContext,
-                             const std::string &word,
+                             const CandidateWord &candidate,
                              std::optional<bool> isOnFirstPage = std::nullopt);
 
     void resetForgetCandidate(InputContext *inputContext) const;
@@ -603,6 +605,7 @@ public:
     const auto &selectionKeys() const { return selectionKeys_; }
 
 private:
+    bool isRareReading(const std::string &encoded, std::string_view word) const;
     bool shouldLearn(const InputContext *inputContext) const;
     // Loaded when first asked for.
     const EnglishPredictor &englishPredictor();
@@ -668,6 +671,7 @@ private:
                              const std::vector<std::string> &candidates) const;
     void updatePuncPreedit(InputContext *inputContext) const;
 
+    std::string defaultSentence(InputContext *inputContext) const;
     std::pair<Text, Text> preedit(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext,
@@ -701,6 +705,7 @@ private:
         perImConfigs_;
     std::unique_ptr<libime::PinyinIME> ime_;
     std::unique_ptr<PinyinLookup> fallbackLookup_;
+    std::unordered_map<std::string, std::string> rareReadings_;
     libime::HistoryBigram shuangpinHistory_;
     ShuangpinCorrectionPlacements shuangpinPlacements_;
     std::vector<std::regex> quickphraseTriggerRegex_;

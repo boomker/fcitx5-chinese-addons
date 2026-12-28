@@ -22,6 +22,7 @@
 #include "pinyinlookup.h"
 #include "pinyinreadingdata.h"
 #include "punctuation_public.h"
+#include "rarepinyinreadings.h"
 #include "shuangpincandidate.h"
 #include "spell_public.h"
 #include "standardhanzi.h"
@@ -666,6 +667,13 @@ private:
     std::vector<std::string> groups_;
 };
 
+// Selection history stores one event per choice, even when the language
+// model joins consecutive commits. Keep reading keys separate from the
+// profile-specific keys used to rank Shuangpin corrections.
+std::string readingSelectionCode(const std::string &encoded) {
+    return "reading:" + encoded;
+}
+
 std::string getEncodedPinyin(const libime::SentenceResult &result) {
     std::string encodedPinyin;
     bool validPinyin = std::all_of(
@@ -726,6 +734,7 @@ public:
         setDeferredFallback(deferredPlacement);
     }
     bool isShuangpinCorrection() const override { return true; }
+    const ShuangpinCorrection &correction() const { return correction_; }
 
     void select(InputContext *inputContext) const override {
         if (inputContext != inputContext_) {
@@ -1185,14 +1194,73 @@ PinyinEngine::luaCandidateTrigger(InputContext *ic,
 }
 #endif
 
+std::string PinyinEngine::defaultSentence(InputContext *inputContext) const {
+    const auto &context = inputContext->propertyFor(&factory_)->context_;
+    const auto &decoded = context.candidates();
+    if (decoded.empty() || decoded.front().sentence().size() != 1) {
+        return context.sentence();
+    }
+    const auto *node = decoded.front().sentence().front();
+    const auto remaining = context.size() - context.selectedLength();
+    if (node->to()->index() != remaining ||
+        !isRareReading(node->as<libime::PinyinLatticeNode>().encodedPinyin(),
+                       node->word())) {
+        return context.sentence();
+    }
+
+    // Preview and automatic commits must follow the first eligible result.
+    // A partial selection would discard the unconsumed tail of the input.
+    const auto list = inputContext->inputPanel().candidateList();
+    if (list && list->size() > 0) {
+        const auto *page = list->toPageable();
+        const auto *bulk = list->toBulk();
+        const auto &first = page && page->hasPrev() && bulk
+                                ? bulk->candidateFromAll(0)
+                                : list->candidate(0);
+        if (const auto *lua = dynamic_cast<const LuaCandidateWord *>(&first);
+            lua && lua->isCodeTrigger() && context.selectedLength() == 0 &&
+            context.cursor() == context.size() &&
+            !context.hasSelectedSyllable(0, context.size())) {
+            return first.text().toString();
+        }
+        const auto *word =
+            dynamic_cast<const PinyinAbstractCandidateWord *>(&first);
+        if (word && !word->isDeferredFallback() &&
+            word->selectLength() == remaining) {
+            return context.selectedSentence() + first.text().toString();
+        }
+    }
+
+    // A cursor inside a syllable can restrict the list to a prefix. Look
+    // for a complete result in the full lattice without moving the cursor.
+    const bool sensitive = inputContext->capabilityFlags().testAny(
+        CapabilityFlag::PasswordOrSensitive);
+    for (const auto &candidate : decoded) {
+        const auto &path = candidate.sentence();
+        if (path.empty() || path.back()->to()->index() != remaining) {
+            continue;
+        }
+        if (path.size() == 1) {
+            const auto &code =
+                path.front()->as<libime::PinyinLatticeNode>().encodedPinyin();
+            const auto &text = path.front()->word();
+            if (isRareReading(code, text) &&
+                (sensitive || !ime_->model()->history().containsUnigramWithCode(
+                                  {text, code}))) {
+                continue;
+            }
+        }
+        return context.selectedSentence() + candidate.toString();
+    }
+    return preeditCommitString(inputContext);
+}
+
 std::pair<Text, Text> PinyinEngine::preedit(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&factory_);
     PreeditMode mode =
         inputContext->capabilityFlags().test(CapabilityFlag::Preedit)
             ? *config_.preeditMode
             : PreeditMode::No;
-    // Use const ref to avoid accidentally change anything.
-    const auto &context = state->context_;
     auto preeditWithCursor = this->preeditWithCursor(inputContext);
     // client preedit can be empty/pinyin/preview depends on config
     Text clientPreedit;
@@ -1216,7 +1284,7 @@ std::pair<Text, Text> PinyinEngine::preedit(InputContext *inputContext) const {
     case PreeditMode::CommitPreview:
         clientPreedit.append(!state->literalInput_.empty()
                                  ? preeditWithCursor.first
-                                 : context.sentence(),
+                                 : defaultSentence(inputContext),
                              TextFormatFlag::Underline);
         if (*config_.preeditCursorPositionAtBeginning) {
             clientPreedit.setCursor(0);
@@ -1544,7 +1612,7 @@ void PinyinEngine::setGroupedInput(InputContext *inputContext, bool grouped,
         const auto text = !state->literalInput_.empty() ||
                                   state->context_.candidates().empty()
                               ? preeditCommitString(inputContext)
-                              : state->context_.sentence();
+                              : defaultSentence(inputContext);
         if (!text.empty()) {
             inputContext->commitString(text);
         }
@@ -1725,10 +1793,23 @@ void PinyinEngine::prepareShuangpinSelection(InputContext *inputContext,
 }
 
 void PinyinEngine::forgetShuangpinSelection(InputContext *inputContext,
-                                            const std::string &word,
+                                            const CandidateWord &candidate,
                                             std::optional<bool> isOnFirstPage) {
+    const auto *item =
+        dynamic_cast<const ShuangpinCorrectionCandidate *>(&candidate);
+    if (!item) {
+        return;
+    }
     const auto &context = inputContext->propertyFor(&factory_)->context_;
     if (context.useShuangpin() && context.shuangpinProfile()) {
+        const auto &word = item->correction().word;
+        const auto &encoded = item->correction().encodedPinyin;
+        // Only rare readings use global coded history for first-page eligibility.
+        // Ordinary correction resets stay scoped to this profile and key pair.
+        if (isRareReading(encoded, word)) {
+            ime_->model()->history().forgetUnigramWithCode({word, encoded});
+            shuangpinHistory_.forget(word, readingSelectionCode(encoded));
+        }
         // Frontends supply the actual visible homepage. Without that optional
         // hint, retain native page semantics for other clients and shortcuts.
         if (!isOnFirstPage.has_value()) {
@@ -1775,6 +1856,11 @@ bool PinyinEngine::candidateIsPreferredFallback(
         dynamic_cast<const PinyinAbstractCandidateWord *>(candidate);
     return pinyin && pinyin->isPreferredFallback() &&
            !pinyin->isDeferredFallback();
+}
+
+bool PinyinEngine::candidateIsShuangpinCorrection(
+    const CandidateWord *candidate) const {
+    return dynamic_cast<const ShuangpinCorrectionCandidate *>(candidate) != nullptr;
 }
 
 bool PinyinEngine::candidateIsLua(const CandidateWord *candidate) const {
@@ -1938,6 +2024,16 @@ std::string PinyinEngine::candidatePinyinAnnotation(
     return selectedToned;
 }
 
+bool PinyinEngine::isRareReading(const std::string &encoded,
+                                 std::string_view word) const {
+    if (encoded.size() != 2) {
+        return false;
+    }
+    const auto it = rareReadings_.find(encoded);
+    return it != rareReadings_.end() && utf8::length(word) == 1 &&
+           it->second.find(word) != std::string::npos;
+}
+
 void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQuota) {
     auto *state = inputContext->propertyFor(&factory_);
     if (!preserveCandidateQuota) {
@@ -1953,6 +2049,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
     auto &history = ime_->model()->history();
     const bool sensitive = inputContext->capabilityFlags().testAny(
         CapabilityFlag::PasswordOrSensitive);
+    const auto learnedReading = [&](const std::string &encoded,
+                                    std::string_view word) {
+        return !sensitive && history.containsUnigramWithCode({word, encoded});
+    };
     const auto englishFrequency = [&](std::string_view word) {
         return sensitive ? 0 : history.rawUnigramFrequency({word, ""});
     };
@@ -2157,6 +2257,13 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             // If we already add the full sentence for cross-language
             // prediction, it also records the English selections.
             auto selectedWords = context.selectedWordsWithPinyin();
+            if (selectedWords.size() == 1) {
+                const auto &[word, encoded] = selectedWords.front();
+                if (isRareReading(encoded, word)) {
+                    shuangpinHistory_.addWithCode(
+                        {{word, readingSelectionCode(encoded)}});
+                }
+            }
             if (!previousEnglish.empty() && !sentence.empty() &&
                 utf8::getChar(sentence) >= 0x80 &&
                 !history.containsBigram(previousEnglish, sentence) &&
@@ -2536,6 +2643,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             pyBeforeCursor.size() >= 4 && !correction;
         const auto ordinaryBegin = candidates.size();
         size_t preferredEnd = ordinaryBegin;
+        std::optional<int> recentReading;
         std::optional<float> decodedCorrectionScore;
         const bool groupedPair = twoKey && state->groupedInput_;
         std::unordered_map<std::string, size_t> groupedCharacterSlots;
@@ -2607,11 +2715,35 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                     order = candidates[slot]->sortOrder();
                 }
             }
+            const bool rareReading =
+                !pinned && isRareReading(encodedPinyin, candidateString);
+            const bool deferReading =
+                rareReading && !learnedReading(encodedPinyin, candidateString);
             auto pinyinCandidate = std::make_unique<PinyinCandidateWord>(
                 this, inputContext, Text(std::move(candidateString)),
                 candidateLength, idx, order);
             pinyinCandidate->setPinyinInComment();
-            if (!pinned) {
+            if (deferReading) {
+                // A short list or a wide viewport can still expose a low score.
+                pinyinCandidate->deferFromFirstPage();
+            } else if (!pinned) {
+                // Only the complete syllable can recall a recent choice.
+                // Do not promote prefixes of phrases or typo corrections.
+                if (rareReading && !recentReading && selectedLength == 0 &&
+                    context.cursor() == context.size() &&
+                    candidateLength == context.size()) {
+                    const bool exact = context.useShuangpin()
+                        ? twoKey && !candidate.sentence().front()
+                                         ->as<libime::PinyinLatticeNode>()
+                                         .isCorrection()
+                        : libime::PinyinEncoder::decodeFullPinyin(encodedPinyin) ==
+                              pyBeforeCursor;
+                    if (exact && shuangpinHistory_.recentWordForCode(
+                                     readingSelectionCode(encodedPinyin)) ==
+                                     pinyinCandidate->text().toString()) {
+                        recentReading = pinyinCandidate->candidateIndex();
+                    }
+                }
                 if (!state->compactLayout_ && !state->groupedInput_ &&
                     codeCandidates.empty()) {
                     pinyinCandidate->setAbbreviationHint(
@@ -2647,7 +2779,35 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 candidates.push_back(std::move(pinyinCandidate));
             }
         }
-        if (preferredEnd != ordinaryBegin) {
+        // The viewport already skips deferred candidates. Keep the raw
+        // default usable as well, without reordering unrelated completions.
+        const auto first = std::ranges::next(candidates.begin(), ordinaryBegin);
+        bool reordered = false;
+        if (first != candidates.end() && (*first)->isDeferredFallback() &&
+            !static_cast<const PinyinCandidateWord &>(**first).isRareCompletion()) {
+            const auto next = std::find_if_not(
+                first, candidates.end(), [](const auto &word) {
+                    return word->isDeferredFallback();
+                });
+            if (next != candidates.end()) {
+                std::rotate(first, next, next + 1);
+                reordered = true;
+            }
+        }
+        if (recentReading) {
+            // Keep the natural first choice. A very low dictionary score
+            // must not bury the latest selection for this reading.
+            const auto recent = std::find_if(
+                first, candidates.end(), [&](const auto &word) {
+                    return static_cast<const PinyinCandidateWord &>(*word)
+                               .candidateIndex() == *recentReading;
+                });
+            if (recent != candidates.end() && recent - first > 1) {
+                std::rotate(first + 1, recent, recent + 1);
+                reordered = true;
+            }
+        }
+        if (preferredEnd != ordinaryBegin || reordered) {
             // Custom phrases are merged by display position below.
             for (size_t i = ordinaryBegin; i < candidates.size(); ++i) {
                 candidates[i]->setSortOrder({i - ordinaryBegin, ordinaryBegin});
@@ -2881,7 +3041,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         const bool deferredCorrection =
             correction &&
             (correctionPlacement == ShuangpinCorrectionPlacement::Deferred ||
-             afterLegalCorrection);
+             afterLegalCorrection ||
+             (isRareReading(correction->encodedPinyin, correction->word) &&
+              !learnedReading(correction->encodedPinyin, correction->word)));
         const auto correctionIndex = candidates.size();
         if (correction && !deferredCorrection) {
             // Keep the native list in score order. Only the measured UI row
@@ -3099,13 +3261,16 @@ PinyinEngine::PinyinEngine(Instance *instance)
                            LIBIME_INSTALL_PKGDATADIR "/sc.dict",
                            libime::PinyinDictFormat::Binary);
     }
-    // The language model counts all readings of 侧 together. Give its rare
-    // zhai reading the same ceiling as the traditional form 側.
+    // Keep dictionary costs intact for phrases and learned readings.
+    // Only standalone candidates from the reviewed system entries are deferred.
     constexpr auto systemDict = libime::PinyinDictionary::SystemDict;
-    if (const auto cost = ime_->dict()->lookupWord(systemDict, "zhai", "侧")) {
-        const auto rare = ime_->dict()->lookupWord(systemDict, "zhai", "側");
-        if (rare && *cost > *rare) {
-            ime_->dict()->addWord(systemDict, "zhai", "侧", *rare);
+    for (const auto &[syllable, characters] : rarePinyinReadings) {
+        const auto encoded = libime::PinyinEncoder::encodeFullPinyin(syllable);
+        auto &present = rareReadings_[std::string(encoded.begin(), encoded.end())];
+        for (const auto word : utf8::MakeUTF8StringViewRange(characters)) {
+            if (ime_->dict()->lookupWord(systemDict, syllable, word)) {
+                present.append(word);
+            }
         }
     }
     prediction_.setUserLanguageModel(ime_->model());
@@ -3936,7 +4101,7 @@ void PinyinEngine::deactivate(const fcitx::InputMethodEntry &entry,
             break;
         case SwitchInputMethodBehavior::CommitDefault: {
             inputContext->commitString(state->literalInput_.empty()
-                                           ? state->context_.sentence()
+                                           ? defaultSentence(inputContext)
                                            : preeditCommitString(inputContext));
             break;
         }
@@ -4379,16 +4544,37 @@ void PinyinEngine::forgetCandidate(InputContext *inputContext, size_t index) {
 
     if (index < state->context_.candidatesToCursor().size()) {
         const auto &sentence = state->context_.candidatesToCursor()[index];
-        // If this is a word, remove it from user dict.
+        const auto text = sentence.toString();
+        const auto encoded = getEncodedPinyin(sentence);
+        const auto &context = state->context_;
         if (sentence.size() == 1) {
-            auto py = state->context_.candidateFullPinyin(index);
-            state->context_.ime()->dict()->removeWord(
-                libime::PinyinDictionary::UserDict, py, sentence.toString());
+            const auto py = context.candidateFullPinyin(sentence);
+            ime_->dict()->removeWord(libime::PinyinDictionary::UserDict, py,
+                                     text);
         }
-        shuangpinHistory_.forget(sentence.toString());
-        for (const auto &word : sentence.sentence()) {
-            state->context_.ime()->model()->history().forget(word->word());
-            shuangpinHistory_.forget(word->word());
+        // Forgetting one reading must not erase a separately learned reading
+        // of the same character, or other commits in the retained context.
+        // Retain the existing reset for words outside the reading table.
+        const bool scoped = encoded.size() == 2 && utf8::length(text) == 1 &&
+            std::ranges::any_of(rareReadings_, [&](const auto &entry) {
+                return entry.second.find(text) != std::string::npos;
+            });
+        if (scoped) {
+            ime_->model()->history().forgetUnigramWithCode({text, encoded});
+            shuangpinHistory_.forget(text, readingSelectionCode(encoded));
+            if (context.useShuangpin() && context.shuangpinProfile()) {
+                const auto keys = std::string_view(currentInput).substr(
+                    context.selectedLength());
+                const auto scope =
+                    shuangpinSelectionScope(*context.shuangpinProfile(), keys);
+                shuangpinHistory_.forget(text, scope);
+            }
+        } else {
+            shuangpinHistory_.forget(text);
+            for (const auto &word : sentence.sentence()) {
+                ime_->model()->history().forget(word->word());
+                shuangpinHistory_.forget(word->word());
+            }
         }
     }
     resetForgetCandidate(inputContext);
