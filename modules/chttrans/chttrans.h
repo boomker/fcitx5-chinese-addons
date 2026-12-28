@@ -18,7 +18,12 @@
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/instance.h>
+#include <fcitx/statusarea.h>
+#include <cstdint>
 #include <unordered_set>
+
+FCITX_ADDON_DECLARE_FUNCTION(Chttrans, outputConversionVersion,
+                             uint64_t(fcitx::InputContext *));
 
 #ifdef ENABLE_OPENCC
 struct OpenCCAnnotation : public fcitx::EnumAnnotation {
@@ -130,6 +135,14 @@ public:
     }
     void populateConfig();
 
+    // Zero means candidate text can be compared without conversion.
+    uint64_t outputConversionVersion(fcitx::InputContext *ic) const {
+        return toggleAction_.isParent(&ic->statusArea()) &&
+                       convertType(ic) != ChttransIMType::Other
+                   ? conversionVersion_ : 0;
+    }
+    FCITX_ADDON_EXPORT_FUNCTION(Chttrans, outputConversionVersion);
+
     // The conversion type.
     ChttransIMType convertType(fcitx::InputContext *inputContext) const;
 
@@ -147,6 +160,7 @@ private:
     void syncToConfig();
 
     fcitx::Instance *instance_;
+    uint64_t conversionVersion_ = 0;
     ChttransConfig config_;
     std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>>
         eventHandler_;

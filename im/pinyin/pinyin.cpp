@@ -112,6 +112,11 @@
 #include <luaaddon_public.h>
 #endif
 
+FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, pinyinBlockedWords,
+                             const std::unordered_set<std::string> *(fcitx::InputContext *, uint64_t &));
+FCITX_ADDON_DECLARE_FUNCTION(Chttrans, outputConversionVersion,
+                             uint64_t(fcitx::InputContext *));
+
 namespace fcitx {
 
 namespace {
@@ -1287,15 +1292,19 @@ PinyinEngine::luaCandidateTrigger(InputContext *ic,
 std::string PinyinEngine::defaultSentence(InputContext *inputContext) const {
     const auto &context = inputContext->propertyFor(&factory_)->context_;
     const auto &decoded = context.candidates();
-    if (decoded.empty() || decoded.front().sentence().size() != 1) {
-        return context.sentence();
-    }
-    const auto *node = decoded.front().sentence().front();
+    const auto *tab = currentPinyinTabbed(inputContext);
+    const bool blocked = tab && tab->defaultBlocked;
     const auto remaining = context.size() - context.selectedLength();
-    if (node->to()->index() != remaining ||
-        !isRareReading(node->as<libime::PinyinLatticeNode>().encodedPinyin(),
-                       node->word())) {
-        return context.sentence();
+    if (!blocked) {
+        if (decoded.empty() || decoded.front().sentence().size() != 1) {
+            return context.sentence();
+        }
+        const auto *node = decoded.front().sentence().front();
+        if (node->to()->index() != remaining ||
+            !isRareReading(node->as<libime::PinyinLatticeNode>().encodedPinyin(),
+                           node->word())) {
+            return context.sentence();
+        }
     }
 
     // Preview and automatic commits must follow the first eligible result.
@@ -1313,13 +1322,30 @@ std::string PinyinEngine::defaultSentence(InputContext *inputContext) const {
             !context.hasSelectedSyllable(0, context.size())) {
             return first.text().toString();
         }
-        const auto *word =
-            dynamic_cast<const PinyinAbstractCandidateWord *>(&first);
-        if (word && !word->isDeferredFallback() &&
-            word->selectLength() == remaining) {
+        const auto complete = [remaining](const CandidateWord &candidate) {
+            const auto *word =
+                dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
+            if (!word || word->isDeferredFallback() || candidate.isPlaceHolder() ||
+                word->selectLength() != remaining) return false;
+            const auto *cloud =
+                dynamic_cast<const CustomCloudPinyinCandidateWord *>(word);
+            return !cloud || (cloud->filled() && !cloud->word().empty());
+        };
+        if (complete(first)) {
             return context.selectedSentence() + first.text().toString();
         }
+        if (blocked && bulk) {
+            for (int i = 0; i < bulk->totalSize(); ++i) {
+                const auto &candidate = bulk->candidateFromAll(i);
+                if (complete(candidate)) {
+                    return context.selectedSentence() + candidate.text().toString();
+                }
+            }
+        }
     }
+    // The full lattice still contains blocked results. Preserve all the
+    // remaining input if filtering left only incomplete candidates.
+    if (blocked) return preeditCommitString(inputContext);
 
     // A cursor inside a syllable can restrict the list to a prefix. Look
     // for a complete result in the full lattice without moving the cursor.
@@ -1791,6 +1817,132 @@ PinyinEngine::preeditSyllableActions(InputContext *inputContext) const {
     std::vector<libime::PinyinPreeditSyllable> syllables;
     preeditWithCursor(inputContext, false, &syllables);
     return tabbed->preeditSyllableActions(syllables);
+}
+
+// The regular Pinyin list has a tab controller even when no tabs are
+// currently selected. Filter once before the first presentation is built.
+bool PinyinEngine::applyCandidateBlocks(
+    InputContext *ic, CommonCandidateList &list,
+    PinyinCandidatePresentation *presentation, bool tabChanged) const {
+    auto *tab = dynamic_cast<PinyinTabbedCandidateList *>(list.toTabbed());
+    if (!tab) return false;
+    auto *frontend = instance_->addonManager().addon("androidfrontend");
+    uint64_t version = 0;
+    const std::unordered_set<std::string> *blocked = nullptr;
+    if (frontend) {
+        try {
+            blocked = frontend->call<IAndroidFrontend::pinyinBlockedWords>(ic, version);
+        } catch (const std::runtime_error &error) {
+            if (std::string_view(error.what()) !=
+                IAndroidFrontend::pinyinBlockedWords::Name::data()) throw;
+        }
+    }
+    uint64_t conversion = 0;
+    if (blocked) {
+        if (auto *converter = instance_->addonManager().addon("chttrans")) {
+            try {
+                conversion = converter->call<IChttrans::outputConversionVersion>(ic);
+            } catch (const std::runtime_error &error) {
+                if (std::string_view(error.what()) !=
+                    IChttrans::outputConversionVersion::Name::data()) throw;
+                // An older converter cannot signal a toggle. Always recheck.
+                conversion = UINT64_MAX;
+            }
+        }
+    }
+    if (!tabChanged && version == tab->blockedVersion &&
+        conversion != UINT64_MAX && conversion == tab->conversionVersion &&
+        (tab->pendingCloud.isNull() ||
+         (tab->pendingCloud.isValid() && !tab->pendingCloud.get()->filled())) &&
+        (!presentation || !presentation->modified())) return false;
+    tab->pendingCloud.unwatch();
+    tab->blockedVersion = version;
+    tab->conversionVersion = conversion;
+    const bool restore = tab->hasBlockedWords;
+    tab->hasBlockedWords = false;
+    const bool oldDefaultBlocked = std::exchange(tab->defaultBlocked, false);
+    if (!blocked && !restore && !tabChanged) return oldDefaultBlocked;
+
+    // Gather matching identities from the unfiltered source. A hit does
+    // not need a second round of output conversion or string hashing.
+    std::unordered_set<const CandidateWord *> excluded;
+    if (blocked) {
+        auto *state = ic->propertyFor(&factory_);
+        if (conversion) {
+            const auto &scheme = instance_->inputMethodEntry(ic)->uniqueName();
+            if (conversion == UINT64_MAX || state->blockCacheVersion_ != version ||
+                state->blockCacheConversion_ != conversion ||
+                state->blockCacheScheme_ != scheme) {
+                state->convertedBlocks_.clear();
+                state->blockCacheVersion_ = version;
+                state->blockCacheConversion_ = conversion;
+                state->blockCacheScheme_ = scheme;
+            }
+        }
+        const auto matches = [&](const Text &text) {
+            if (conversion) {
+                // Short codes can generate thousands of the same Hanzi on
+                // successive keys. Keep phrase conversion context-sensitive.
+                if (text.size() == 1 && utf8::length(text.stringAt(0)) == 1) {
+                    auto &cache = state->convertedBlocks_;
+                    const auto &raw = text.stringAt(0);
+                    if (auto it = cache.find(raw); it != cache.end()) return it->second;
+                    const bool hit = blocked->contains(instance_->outputFilter(ic, text).toString());
+                    if (cache.size() < 4096) cache.emplace(raw, hit);
+                    return hit;
+                }
+                return blocked->contains(instance_->outputFilter(ic, text).toString());
+            }
+            if (text.size() != 1) return blocked->contains(text.toString());
+            const auto &raw = text.stringAt(0);
+            return blocked->size() == 1 ? raw == *blocked->begin() : blocked->contains(raw);
+        };
+        const auto &decoded = state->context_.candidates();
+        tab->defaultBlocked = !decoded.empty() && matches(Text(decoded.front().toString()));
+        for (size_t i = 0, n = list.originSize(); i < n; ++i) {
+            const auto &word = list.originCandidate(i);
+            if (*config_.cloudPinyinEnabled && tab->pendingCloud.isNull()) {
+                const auto *cloud =
+                    dynamic_cast<const CustomCloudPinyinCandidateWord *>(&word);
+                if (cloud && !cloud->filled()) tab->pendingCloud = cloud->watch();
+            }
+            if (!word.sourceCandidate() && !word.isPlaceHolder() && matches(word.text())) {
+                excluded.insert(&word);
+            }
+        }
+    }
+    tab->hasBlockedWords = !excluded.empty();
+    if (!restore && !tabChanged && excluded.empty()) {
+        return oldDefaultBlocked != tab->defaultBlocked;
+    }
+
+    std::function<bool(const CandidateWord &)> visible;
+    const bool filterTab = tab->hasFilter();
+    if (filterTab || !excluded.empty()) {
+        visible = [&](const CandidateWord &word) {
+            return !excluded.contains(&word) && (!filterTab || tab->filter(word));
+        };
+    }
+    if (presentation) {
+        presentation->filterOriginal(visible);
+        presentation->refresh();
+    } else if (visible) {
+        list.setFilter(visible);
+    } else {
+        list.clearFilter();
+    }
+    if (list.empty()) list.setGlobalCursorIndex(-1);
+    else if (list.globalCursorIndex() < 0) list.setGlobalCursorIndex(0);
+    return true;
+}
+
+int PinyinEngine::refreshAndroidCandidateFilter(InputContext *ic) const {
+    const auto &list = ic->inputPanel().candidateList();
+    auto *presentation = dynamic_cast<PinyinCandidatePresentation *>(list.get());
+    auto *original = presentation ? presentation->original().get()
+                                  : dynamic_cast<CommonCandidateList *>(list.get());
+    if (!original || !currentPinyinTabbed(ic)) return -1;
+    return applyCandidateBlocks(ic, *original, presentation) ? 1 : 0;
 }
 
 bool PinyinEngine::filterAndroidCandidates(
@@ -3290,6 +3442,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                                    word.isDeferredFallback() ||
                                    word.sourceCandidate();
         }
+        applyCandidateBlocks(inputContext, *candidateList, nullptr);
         if ((*config_.symbolsEnabled && *config_.foldSymbolCandidates) ||
             needsFirstPagePolicy || correction) {
             // A deep score-ranked recovery also needs the measured viewport
@@ -4511,26 +4664,9 @@ void PinyinEngine::updateFilter(InputContext *inputContext) {
                               ? presentation->original().get()
                               : dynamic_cast<CommonCandidateList *>(
                                     inputPanel.candidateList().get());
-    if (candidateList) {
-        if (presentation) {
-            presentation->filterOriginal(
-                pinyinTabbed && pinyinTabbed->hasFilter()
-                    ? std::function<bool(const CandidateWord &)>(
-                          [pinyinTabbed](const CandidateWord &word) { return pinyinTabbed->filter(word); })
-                    : std::function<bool(const CandidateWord &)>{});
-        } else if (!pinyinTabbed || !pinyinTabbed->hasFilter()) {
-            candidateList->clearFilter();
-        } else {
-            candidateList->setFilter(
-                [pinyinTabbed](const CandidateWord &candidate) -> bool {
-                    return pinyinTabbed->filter(candidate);
-                });
-        }
-
-        if (candidateList->totalPages() > 0) {
-            candidateList->setPage(0);
-        }
-        if (presentation) presentation->refresh();
+    if (candidateList && pinyinTabbed) {
+        applyCandidateBlocks(inputContext, *candidateList, presentation, true);
+        if (candidateList->totalPages() > 0) candidateList->setPage(0);
     }
     updatePreedit(inputContext);
     inputContext->updatePreedit();

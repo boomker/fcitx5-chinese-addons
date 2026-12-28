@@ -509,6 +509,11 @@ public:
     int keyReleased_ = -1;
     // Runtime viewport capacity, never written to the input-method config.
     int candidateViewportPageSize_ = 0;
+    // Cache only single-character conversion decisions, never input phrases.
+    uint64_t blockCacheVersion_ = 0;
+    uint64_t blockCacheConversion_ = 0;
+    std::string blockCacheScheme_;
+    std::unordered_map<std::string, bool> convertedBlocks_;
     // A stable quota budget for one input and viewport geometry.
     int candidateQuotaPageSize_ = 0;
     int keyReleasedIndex_ = -2;
@@ -576,6 +581,8 @@ public:
         InputContext *inputContext,
         const std::function<bool(const CandidateWord &)> &visible) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, filterAndroidCandidates);
+    int refreshAndroidCandidateFilter(InputContext *inputContext) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, refreshAndroidCandidateFilter);
     void refreshCandidatePreedit(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, refreshCandidatePreedit);
     void updateFilter(InputContext *inputContext);
@@ -675,6 +682,9 @@ private:
                              const std::vector<std::string> &candidates) const;
     void updatePuncPreedit(InputContext *inputContext) const;
 
+    bool applyCandidateBlocks(InputContext *ic, CommonCandidateList &list,
+                              class PinyinCandidatePresentation *presentation,
+                              bool tabChanged = false) const;
     std::string defaultSentence(InputContext *inputContext) const;
     std::pair<Text, Text> preedit(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext) const;

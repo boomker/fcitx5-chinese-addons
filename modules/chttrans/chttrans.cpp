@@ -217,6 +217,7 @@ void Chttrans::reloadConfig() {
 }
 
 void Chttrans::populateConfig() {
+    ++conversionVersion_;
     enabledIM_.clear();
     enabledIM_.insert(config_.enabledIM.value().begin(),
                       config_.enabledIM.value().end());

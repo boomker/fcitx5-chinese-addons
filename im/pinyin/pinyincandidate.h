@@ -373,6 +373,14 @@ public:
         return checkedPinyinActionId_.has_value() || checkedSingleAction_;
     }
 
+    // Owned by one composition. Tab changes reapply the combined filter;
+    // a viewport-only refresh can reuse the already filtered original.
+    uint64_t blockedVersion = 0;
+    uint64_t conversionVersion = 0;
+    bool hasBlockedWords = false;
+    bool defaultBlocked = false;
+    TrackableObjectReference<const CloudPinyinCandidateWord> pendingCloud;
+
     bool filter(const CandidateWord &candidate) const;
 
 private:

@@ -26,6 +26,8 @@ FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateIsLua,
 FCITX_ADDON_DECLARE_FUNCTION(
     PinyinEngine, filterAndroidCandidates,
     bool(fcitx::InputContext *, const std::function<bool(const fcitx::CandidateWord &)> &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshAndroidCandidateFilter,
+                             int(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshCandidatePreedit,
                              void(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(
