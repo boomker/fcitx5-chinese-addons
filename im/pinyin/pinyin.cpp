@@ -1793,6 +1793,34 @@ PinyinEngine::preeditSyllableActions(InputContext *inputContext) const {
     return tabbed->preeditSyllableActions(syllables);
 }
 
+bool PinyinEngine::filterAndroidCandidates(
+    InputContext *inputContext,
+    const std::function<bool(const CandidateWord &)> &visible) const {
+    const auto list = inputContext->inputPanel().candidateList();
+    auto *presentation = dynamic_cast<PinyinCandidatePresentation *>(list.get());
+    auto *common = presentation ? presentation->original().get()
+                                : dynamic_cast<CommonCandidateList *>(list.get());
+    if (!common) return false;
+
+    auto *tabbed = currentPinyinTabbed(inputContext);
+    const bool filterTab = tabbed && tabbed->hasFilter();
+    std::function<bool(const CandidateWord &)> filter;
+    if (filterTab || visible) {
+        filter = [&](const CandidateWord &word) {
+            return (!filterTab || tabbed->filter(word)) && (!visible || visible(word));
+        };
+    }
+    if (presentation) {
+        presentation->filterOriginal(filter);
+        presentation->refresh();
+    } else if (filter) {
+        common->setFilter(filter);
+    } else {
+        common->clearFilter();
+    }
+    return true;
+}
+
 void PinyinEngine::refreshCandidatePreedit(InputContext *inputContext) const {
     updatePreedit(inputContext);
     inputContext->updatePreedit();

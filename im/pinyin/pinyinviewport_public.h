@@ -3,6 +3,7 @@
  */
 #ifndef FCITX_PINYIN_VIEWPORT_PUBLIC_H
 #define FCITX_PINYIN_VIEWPORT_PUBLIC_H
+#include <functional>
 #include <cstdint>
 #include <fcitx/addoninstance.h>
 #include <fcitx/candidateaction.h>
@@ -22,6 +23,9 @@ FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateIsShuangpinCorrection,
                              bool(const fcitx::CandidateWord *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateIsLua,
                              bool(const fcitx::CandidateWord *));
+FCITX_ADDON_DECLARE_FUNCTION(
+    PinyinEngine, filterAndroidCandidates,
+    bool(fcitx::InputContext *, const std::function<bool(const fcitx::CandidateWord &)> &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshCandidatePreedit,
                              void(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(

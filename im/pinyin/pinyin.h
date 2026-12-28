@@ -572,6 +572,10 @@ public:
     std::vector<CandidateAction>
     preeditSyllableActions(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, preeditSyllableActions);
+    bool filterAndroidCandidates(
+        InputContext *inputContext,
+        const std::function<bool(const CandidateWord &)> &visible) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, filterAndroidCandidates);
     void refreshCandidatePreedit(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, refreshCandidatePreedit);
     void updateFilter(InputContext *inputContext);
