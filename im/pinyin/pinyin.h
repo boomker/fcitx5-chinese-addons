@@ -678,7 +678,8 @@ private:
                                     bool withSeparator) const;
     std::pair<std::string, size_t> preeditWithCursor(
         InputContext *inputContext, bool forCommit = false,
-        std::vector<libime::PinyinPreeditSyllable> *syllables = nullptr) const;
+        std::vector<libime::PinyinPreeditSyllable> *syllables = nullptr,
+        std::optional<size_t> cursorOverride = std::nullopt) const;
     void setGroupedInput(InputContext *inputContext, bool grouped,
                          const std::vector<std::string> *groups = nullptr);
 

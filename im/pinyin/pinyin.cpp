@@ -1433,37 +1433,50 @@ std::string PinyinEngine::preeditCommitString(InputContext *inputContext,
 
 std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
     InputContext *inputContext, bool forCommit,
-    std::vector<libime::PinyinPreeditSyllable> *shownSyllables) const {
+    std::vector<libime::PinyinPreeditSyllable> *shownSyllables,
+    std::optional<size_t> cursorOverride) const {
     if (shownSyllables) {
         shownSyllables->clear();
     }
     const auto *state = inputContext->propertyFor(&factory_);
     const auto &context = state->context_;
+    const auto cursor = cursorOverride.value_or(context.cursor());
+    const auto *word = highlightedCandidate(inputContext);
     if (!state->literalInput_.empty()) {
-        return literalPreedit(*state, highlightedCandidate(inputContext));
+        return literalPreedit(*state, word);
     }
-    if (!forCommit) {
-        if (const auto *word = highlightedCandidate(inputContext);
-            word && isEnglishCandidate(word->text().toString())) {
-            const auto prefix = context.selectedSentence();
-            const auto suffix =
-                context.userInput().substr(context.selectedLength());
-            return {
-                prefix +
+    if (!forCommit && word && isEnglishCandidate(word->text().toString())) {
+        const auto prefix = context.selectedSentence();
+        const auto suffix =
+            context.userInput().substr(context.selectedLength());
+        return {prefix +
                     (state->groupedInput_ ? groupedExactText(suffix) : suffix),
-                prefix.size() + context.cursor() - context.selectedLength()};
+                prefix.size() + cursor - context.selectedLength()};
+    }
+
+    // Display positions can change with paging, filtering or ranking.
+    // The candidate's decoder index always refers to the list at the cursor.
+    const libime::SentenceResult *highlighted = nullptr;
+    const auto *candidate =
+        forCommit ? dynamic_cast<const PinyinCandidateIndexInterface *>(word)
+                  : dynamic_cast<const PinyinCandidateWord *>(word);
+    if (candidate && candidate->candidateIndex() >= 0) {
+        const auto &toCursor = context.candidatesToCursor();
+        const auto index = static_cast<size_t>(candidate->candidateIndex());
+        if (index < toCursor.size() && !toCursor[index].sentence().empty()) {
+            highlighted = &toCursor[index];
         }
-        if (!state->groupedInput_) {
-            const bool inlinePreedit =
-                *config_.preeditMode == PreeditMode::ComposingPinyin &&
-                inputContext->capabilityFlags().test(CapabilityFlag::Preedit);
-            return context.preeditWithCursor(
-                *config_.showActualPinyinInPreedit
-                    ? libime::PinyinPreeditMode::Pinyin
-                : inlinePreedit ? libime::PinyinPreeditMode::ConfirmedPinyin
-                                : libime::PinyinPreeditMode::ConfirmedPinyinPanel,
-                shownSyllables);
-        }
+    }
+    if (!forCommit && !state->groupedInput_) {
+        const bool inlinePreedit =
+            *config_.preeditMode == PreeditMode::ComposingPinyin &&
+            inputContext->capabilityFlags().test(CapabilityFlag::Preedit);
+        return context.preeditWithCursor(
+            *config_.showActualPinyinInPreedit
+                ? libime::PinyinPreeditMode::Pinyin
+            : inlinePreedit ? libime::PinyinPreeditMode::ConfirmedPinyin
+                            : libime::PinyinPreeditMode::ConfirmedPinyinPanel,
+            shownSyllables, highlighted, cursor);
     }
     const auto input = std::string_view(context.userInput());
     const auto selected = context.selectedLength();
@@ -1515,57 +1528,30 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
         }
         return spans;
     };
-    if (!context.candidates().empty()) {
-        syllables = collect(context.candidates()[0], selected);
+    const auto &candidates = context.candidates();
+    const auto *best = candidates.empty() ? nullptr : &candidates.front();
+    const auto *visible = highlighted ? highlighted : best;
+    if (visible) {
+        syllables = collect(*visible, selected);
     }
-    // A highlighted or filtered candidate may differ from the decoder's best
-    // sentence. Use its prefix, retaining the decoded trailing input.
-    if (auto *tabbed = currentPinyinTabbed(inputContext);
-        forCommit || (tabbed && tabbed->hasFilter())) {
-        const auto list = inputContext->inputPanel().candidateList();
-        if (list && !list->empty()) {
-            const auto index =
-                forCommit && list->cursorIndex() >= 0 ? list->cursorIndex() : 0;
-            const CandidateWord *word = &list->candidate(index);
-            if (forCommit && list->toBulk() && list->toBulkCursor()) {
-                const auto globalIndex =
-                    list->toBulkCursor()->globalCursorIndex();
-                if (globalIndex >= 0) {
-                    word = &list->toBulk()->candidateFromAll(globalIndex);
+    // A partial word only replaces the prefix. Keep the original decoding
+    // beyond it unless its boundary splits a syllable (e.g. xian -> xi + an).
+    if (visible && visible != best && best) {
+        const auto end = selected + visible->sentence().back()->to()->index();
+        if (end < input.size()) {
+            auto tail = collect(*best, selected);
+            const auto after = tail.lower_bound(end);
+            if (after != tail.begin() && std::prev(after)->second.end > end) {
+                libime::PinyinContext suffix(context.ime());
+                suffix.setUseShuangpin(context.useShuangpin());
+                suffix.setShuangpinProfile(context.shuangpinProfile());
+                suffix.setCorrectionEnabled(!state->groupedInput_);
+                suffix.type(input.substr(end));
+                if (!suffix.candidates().empty()) {
+                    syllables.merge(collect(suffix.candidates()[0], end));
                 }
-            }
-            const auto *candidate =
-                dynamic_cast<const PinyinCandidateIndexInterface *>(word);
-            const auto &candidates = context.candidatesToCursor();
-            if (candidate && candidate->candidateIndex() >= 0 &&
-                static_cast<size_t>(candidate->candidateIndex()) <
-                    candidates.size()) {
-                const auto &visible = candidates[candidate->candidateIndex()];
-                if (!visible.sentence().empty()) {
-                    const auto end =
-                        selected + visible.sentence().back()->to()->index();
-                    const auto after = syllables.upper_bound(end);
-                    if (forCommit && after != syllables.begin() &&
-                        std::prev(after)->first < end &&
-                        std::prev(after)->second.end > end) {
-                        // A partial candidate can split the best syllable:
-                        // xian -> xi + an. Decode the newly exposed suffix.
-                        libime::PinyinContext suffix(context.ime());
-                        suffix.setUseShuangpin(context.useShuangpin());
-                        suffix.setShuangpinProfile(context.shuangpinProfile());
-                        suffix.setCorrectionEnabled(!state->groupedInput_);
-                        suffix.type(input.substr(end));
-                        syllables.clear();
-                        if (!suffix.candidates().empty()) {
-                            syllables = collect(suffix.candidates()[0], end);
-                        }
-                    } else {
-                        syllables.erase(syllables.begin(),
-                                        syllables.lower_bound(end));
-                    }
-                    const auto prefix = collect(visible, selected);
-                    syllables.insert(prefix.begin(), prefix.end());
-                }
+            } else {
+                syllables.insert(after, tail.end());
             }
         }
     }
@@ -1664,7 +1650,7 @@ std::pair<std::string, size_t> PinyinEngine::preeditWithCursor(
         previousSyllable = isSyllable;
         from = to;
     }
-    return {std::move(text), cursorPositions[context.cursor()]};
+    return {std::move(text), cursorPositions[cursor]};
 }
 
 void PinyinEngine::setGroupedInput(InputContext *inputContext, bool grouped,
@@ -5550,7 +5536,29 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             return;
         }
     } else if (!buffer.empty()) {
-        // key to handle when it is not empty.
+        // Ctrl edits operate on the visible syllables. After cancelling a
+        // selection the old candidate list no longer describes this input.
+        const auto syllableBoundary = [&](bool forward) -> int {
+            if (literalInput) {
+                return forward ? static_cast<int>(buffer.size()) : 0;
+            }
+            if (selectedLength == state->context_.selectedLength()) {
+                std::vector<libime::PinyinPreeditSyllable> spans;
+                preeditWithCursor(inputContext, false, &spans);
+                for (const auto &span : spans) {
+                    if (forward && span.from <= originalCursor &&
+                        originalCursor < span.to) {
+                        return span.to;
+                    }
+                    if (!forward && span.from < originalCursor &&
+                        originalCursor <= span.to) {
+                        return span.from;
+                    }
+                }
+            }
+            return forward ? state->context_.pinyinAfterCursor()
+                           : state->context_.pinyinBeforeCursor();
+        };
         if (event.key().check(FcitxKey_BackSpace)) {
             if (!literalInput && state->context_.cancelSyllable()) {
                 // Undo the latest syllable confirmation before deleting keys.
@@ -5569,15 +5577,14 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             if (!literalInput && buffer.cursor() == selectedLength) {
                 state->context_.cancel();
             }
-            auto cursor = literalInput ? 0 : state->context_.pinyinBeforeCursor();
+            const auto cursor = syllableBoundary(false);
             if (cursor >= 0) {
                 buffer.erase(cursor, buffer.cursor());
             }
             event.filterAndAccept();
         } else if (event.key().check(FcitxKey_Delete, KeyState::Ctrl) ||
                    event.key().check(FcitxKey_KP_Delete, KeyState::Ctrl)) {
-            auto cursor = literalInput ? static_cast<int>(buffer.size())
-                                       : state->context_.pinyinAfterCursor();
+            const auto cursor = syllableBoundary(true);
             if (cursor >= 0 &&
                 static_cast<size_t>(cursor) <= buffer.size()) {
                 buffer.erase(buffer.cursor(), cursor);
@@ -5613,15 +5620,14 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             if (!literalInput && buffer.cursor() == selectedLength) {
                 state->context_.cancel();
             }
-            auto cursor = literalInput ? 0 : state->context_.pinyinBeforeCursor();
+            const auto cursor = syllableBoundary(false);
             if (cursor >= 0) {
                 buffer.setCursor(cursor);
             }
             event.filterAndAccept();
         } else if (event.key().check(FcitxKey_Right, KeyState::Ctrl) ||
                    event.key().check(FcitxKey_KP_Right, KeyState::Ctrl)) {
-            auto cursor = literalInput ? static_cast<int>(buffer.size())
-                                       : state->context_.pinyinAfterCursor();
+            const auto cursor = syllableBoundary(true);
             if (cursor >= 0 &&
                 static_cast<size_t>(cursor) <= buffer.size()) {
                 buffer.setCursor(cursor);
@@ -5941,7 +5947,6 @@ void PinyinEngine::invokeActionImpl(const InputMethodEntry &entry,
         return;
     }
 
-    auto preeditWithCursor = this->preeditWithCursor(inputContext);
     auto selectedSentence = context.selectedSentence();
     // The logic here need to match ::preedit()
     switch (*config_.preeditMode) {
@@ -5956,28 +5961,23 @@ void PinyinEngine::invokeActionImpl(const InputMethodEntry &entry,
             } while (utf8::length(context.selectedSentence()) > cursor);
             context.setCursor(context.selectedLength());
         } else {
-            // If cursor is with in the pinyin range, move to the left most and
-            // then move it around. This is a easy way to cover Shuangpin and
-            // Preedit Mode difference. setCursor should be cheap operation if
-            // it does not cancel any selection.
-            context.setCursor(context.selectedLength());
-            while (context.cursor() < context.size()) {
-                auto [preeditText, preeditCursor] =
-                    this->preeditWithCursor(inputContext);
-                if (utf8::length(preeditText.begin(),
-                                 preeditText.begin() + preeditCursor) <
-                    cursor) {
-                    state->context_.setCursor(context.cursor() + 1);
-                } else {
+            // Probe offsets without moving the real cursor: moving it would
+            // rebuild candidatesToCursor() under the old highlight index.
+            auto position = context.selectedLength();
+            while (position < context.size()) {
+                const auto [text, offset] = this->preeditWithCursor(
+                    inputContext, false, nullptr, position + 1);
+                const auto displayed =
+                    utf8::length(text.begin(), text.begin() + offset);
+                if (displayed > cursor) {
+                    break;
+                }
+                ++position;
+                if (displayed == cursor) {
                     break;
                 }
             }
-            auto [preeditText, preeditCursor] =
-                this->preeditWithCursor(inputContext);
-            if (utf8::length(preeditText.begin(),
-                             preeditText.begin() + preeditCursor) > cursor) {
-                state->context_.setCursor(context.cursor() - 1);
-            }
+            context.setCursor(position);
         }
         break;
     case PreeditMode::CommitPreview:

@@ -858,12 +858,41 @@ void testPinyinHighlightedEncodingCommit(Instance *instance) {
                     list->toPageable()->setPage(index / list->size());
                     list->toBulkCursor()->setGlobalCursorIndex(index);
                     FCITX_ASSERT(list->cursorIndex() >= 0);
+                    instance->addonManager()
+                        .addon("pinyin")
+                        ->call<IPinyinEngine::refreshCandidatePreedit>(ic);
+                    const auto &shown = ic->inputPanel().preedit();
+                    FCITX_ASSERT(shown.toString() == "xi an")
+                        << word << " " << shown.toString();
+                    FCITX_ASSERT(shown.cursor() == 5);
                     frontend->call<ITestFrontend::pushCommitExpectation>(
                         std::string_view(key).starts_with("Shift") ? "xi an"
                                                                    : "xian");
                     frontend->call<ITestFrontend::keyEvent>(uuid, Key(key),
                                                             false);
                 }
+            }
+            for (const auto key : {"Control+Left", "Control+BackSpace"}) {
+                for (const char chr : std::string_view("xian")) {
+                    frontend->call<ITestFrontend::keyEvent>(
+                        uuid, Key(static_cast<KeySym>(chr)), false);
+                }
+                const auto index = findCandidateOrDie(ic, "西安");
+                ic->inputPanel()
+                    .candidateList()
+                    ->toBulkCursor()
+                    ->setGlobalCursorIndex(index);
+                instance->addonManager()
+                    .addon("pinyin")
+                    ->call<IPinyinEngine::refreshCandidatePreedit>(ic);
+                frontend->call<ITestFrontend::keyEvent>(uuid, Key(key), false);
+                const auto &context =
+                    ic->propertyAs<PinyinState>("pinyinState")->context_;
+                FCITX_ASSERT(context.cursor() == 2) << key << context.cursor();
+                FCITX_ASSERT(
+                    context.userInput() ==
+                    (std::string_view(key) == "Control+Left" ? "xian" : "xi"));
+                ic->reset();
             }
         }
     });
@@ -953,6 +982,57 @@ void testGroupedShuangpinSyllableActions(Instance *instance) {
 void testGroupedShuangpinPreeditModes(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
         auto *frontend = instance->addonManager().addon("testfrontend");
+        {
+            const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+                "grouped-highlight");
+            auto *ic = instance->inputContextManager().findByUUID(uuid);
+            configureGroupedShuangpin(instance, ic, "Xiaohe", 2);
+            sendGroupedInput(frontend, ic, "ce"); // xc, we
+            auto *pinyin = instance->addonManager().addon("pinyin");
+            const auto check = [&](std::string_view expected, int cursor) {
+                const auto &preedit = ic->inputPanel().preedit();
+                FCITX_ASSERT(preedit.toString() == expected)
+                    << preedit.toString() << " expected " << expected;
+                FCITX_ASSERT(preedit.cursor() == cursor) << preedit.cursor();
+            };
+            const auto highlight = [&](std::string_view word) {
+                const auto list = ic->inputPanel().candidateList();
+                const auto index = findCandidateOrDie(ic, word);
+                list->toBulkCursor()->setGlobalCursorIndex(index);
+                FCITX_ASSERT(list->toBulkCursor()->globalCursorIndex() ==
+                             index);
+                pinyin->call<IPinyinEngine::refreshCandidatePreedit>(ic);
+            };
+            // A measured first row may choose a different default from
+            // the language model. Keep the original bulk indices.
+            const auto list = ic->inputPanel().candidateList();
+            const auto *bulk = list->toBulk();
+            const auto *ce =
+                &bulk->candidateFromAll(findCandidateOrDie(ic, "测"));
+            const auto *xw =
+                &bulk->candidateFromAll(findCandidateOrDie(ic, "希望"));
+            const std::vector<const CandidateWord *> row = {ce, xw};
+            FCITX_ASSERT(pinyin->call<IPinyinEngine::setCandidateViewport>(
+                ic, 7, row, nullptr, false));
+            FCITX_ASSERT(&list->candidate(0) == ce && list->cursorIndex() == 0);
+            check("ce", 2);
+            highlight("希望");
+            check("x w", 3);
+            highlight("测");
+            check("ce", 2);
+            frontend->call<ITestFrontend::pushCommitExpectation>("测");
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("space"), false);
+            FCITX_ASSERT(ic->inputPanel().empty());
+
+            sendGroupedInput(frontend, ic, "nihc");
+            highlight("比");
+            check("bi hc", 5);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("Left"), false);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("Left"), false);
+            highlight("比");
+            check("bi hc", 2);
+            ic->reset();
+        }
         for (const auto &[profile, code] :
              {std::pair{"Xiaohe", "nihc"}, std::pair{"MS", "nihk"},
               std::pair{"Ziranma", "nihk"}}) {
@@ -1779,6 +1859,22 @@ void testShuangpinAbbreviatedPreeditIsNotACompleteCode(Instance *instance) {
             frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
             frontend->call<ITestFrontend::keyEvent>(uuid, Key("d"), false);
             FCITX_ASSERT(ic->inputPanel().preedit().toString() == "b d");
+            const auto highlight = [&](std::string_view word,
+                                       std::string_view expected) {
+                const auto index = findCandidateOrDie(ic, word);
+                ic->inputPanel()
+                    .candidateList()
+                    ->toBulkCursor()
+                    ->setGlobalCursorIndex(index);
+                addon->call<IPinyinEngine::refreshCandidatePreedit>(ic);
+                const auto &shown = ic->inputPanel().preedit();
+                FCITX_ASSERT(shown.toString() == expected)
+                    << word << " " << shown.toString();
+                FCITX_ASSERT(shown.cursor() ==
+                             static_cast<int>(expected.size()));
+            };
+            highlight("白", fullPinyin ? "bai" : "bd");
+            highlight("不对", "b d");
             const auto actions =
                 addon->call<IPinyinEngine::preeditSyllableActions>(ic);
             const auto bai = std::ranges::find_if(
