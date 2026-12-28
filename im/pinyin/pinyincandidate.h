@@ -86,7 +86,7 @@ public:
     void setPreferredFallback(bool preferred) { preferredFallback_ = preferred; }
     // The frontend already uses this flag to skip a candidate on the first
     // page while keeping its native index available for later pages.
-    void deferFromFirstPage() { setDeferredFallback(true); }
+    void deferFromFirstPage(bool defer = true) { setDeferredFallback(defer); }
 
     void setSortOrder(CandidateOrder order) { order_ = order; }
 

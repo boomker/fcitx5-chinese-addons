@@ -98,6 +98,7 @@
 #include <quickphrase_public.h>
 #include <ranges>
 #include <regex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -808,6 +809,95 @@ bool isBareInitial(const libime::PinyinContext &context,
     return context.useShuangpin()
                ? keys == 1
                : keys <= libime::PinyinEncoder::initialToString(initial).size();
+}
+
+// Only ordinary Pinyin candidates are present here, before custom phrases
+// and generated alternatives are merged. Keep the first choice and let a
+// deferred reading compete only with a rarer character of the same syllable.
+bool rankRareReadings(
+    std::span<std::unique_ptr<PinyinAbstractCandidateWord>> words,
+    const std::vector<libime::SentenceResult> &decoded, size_t inputLength,
+    size_t frontSize) {
+    const auto single =
+        [&](const auto &word) -> const libime::PinyinLatticeNode * {
+        const auto &item = static_cast<const PinyinCandidateWord &>(*word);
+        if (item.selectLength() != inputLength || item.isRareCompletion()) {
+            return nullptr;
+        }
+        const auto &path = decoded[item.candidateIndex()].sentence();
+        if (path.size() != 1) {
+            return nullptr;
+        }
+        const auto &node = path.front()->as<libime::PinyinLatticeNode>();
+        return !node.isCorrection() && node.encodedPinyin().size() == 2
+                   ? &node
+                   : nullptr;
+    };
+
+    const auto rareCharacter = [&](const auto &word) {
+        const auto *node = single(word);
+        return node && utf8::length(node->word()) == 1 &&
+                       !isStandardHanzi(utf8::getChar(node->word()))
+                   ? node
+                   : nullptr;
+    };
+
+    // Fix the original page boundary before promoting any deferred reading.
+    auto end = words.begin();
+    for (size_t visible = 0; end != words.end() && visible < frontSize; ++end) {
+        if (!(*end)->isDeferredFallback()) {
+            ++visible;
+        }
+    }
+    bool reordered = false;
+    bool haveDefault = false;
+    for (auto it = words.begin(); it != end; ++it) {
+        if ((*it)->isDeferredFallback() || !std::exchange(haveDefault, true)) {
+            continue;
+        }
+        const auto *other = rareCharacter(*it);
+        if (!other) {
+            continue;
+        }
+        // N-best sentence scores can include EOS while appended dictionary
+        // matches omit it. Compare the two single-node scores on equal terms.
+        auto best = it;
+        float score = other->score();
+        for (auto prev = words.begin(); prev != it; ++prev) {
+            if (!(*prev)->isDeferredFallback()) {
+                continue;
+            }
+            const auto *node = single(*prev);
+            if (node && node->encodedPinyin() == other->encodedPinyin() &&
+                node->score() > score) {
+                best = prev;
+                score = node->score();
+            }
+        }
+        if (best == it) {
+            continue;
+        }
+        (*best)->deferFromFirstPage(false);
+        // Carry the displaced character through matching rare slots only.
+        // The last one moves to expansion, leaving ordinary positions intact.
+        std::iter_swap(best, it);
+        for (auto next = it + 1; next != end; ++next) {
+            if ((*next)->isDeferredFallback()) {
+                continue;
+            }
+            const auto *node = rareCharacter(*next);
+            if (node && node->encodedPinyin() == other->encodedPinyin() &&
+                node->score() <= single(*best)->score()) {
+                std::iter_swap(best, next);
+            }
+        }
+        std::rotate(best, best + 1, end);
+        // Removing the deferred slot shifts both the winner and the boundary.
+        --it;
+        --end;
+        reordered = true;
+    }
+    return reordered;
 }
 
 // Only share lookups within this candidate list. A later update may use
@@ -2644,6 +2734,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         const auto ordinaryBegin = candidates.size();
         size_t preferredEnd = ordinaryBegin;
         std::optional<int> recentReading;
+        bool hasDeferredReading = false;
         std::optional<float> decodedCorrectionScore;
         const bool groupedPair = twoKey && state->groupedInput_;
         std::unordered_map<std::string, size_t> groupedCharacterSlots;
@@ -2724,8 +2815,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 candidateLength, idx, order);
             pinyinCandidate->setPinyinInComment();
             if (deferReading) {
-                // A short list or a wide viewport can still expose a low score.
                 pinyinCandidate->deferFromFirstPage();
+                hasDeferredReading = true;
             } else if (!pinned) {
                 // Only the complete syllable can recall a recent choice.
                 // Do not promote prefixes of phrases or typo corrections.
@@ -2806,6 +2897,12 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 std::rotate(first + 1, recent, recent + 1);
                 reordered = true;
             }
+        }
+        if (hasDeferredReading && context.cursor() == context.size() &&
+            (twoKey || !context.useShuangpin())) {
+            reordered |= rankRareReadings(
+                std::span(candidates).subspan(ordinaryBegin), pinyinCandidates,
+                pyBeforeCursor.size(), frontSize);
         }
         if (preferredEnd != ordinaryBegin || reordered) {
             // Custom phrases are merged by display position below.

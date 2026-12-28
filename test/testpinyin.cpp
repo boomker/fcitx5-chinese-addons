@@ -5,6 +5,7 @@
  *
  */
 #include "../im/pinyin/pinyin.h"
+#include "../im/pinyin/rarepinyinreadings.h"
 #include "../im/pinyin/standardhanzi.h"
 #include "testdir.h"
 #include "testfrontend_public.h"
@@ -2203,6 +2204,119 @@ void testForget(Instance *instance) {
     });
 }
 
+void testRareReadingRanking(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "rare-reading-ranking");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Sensitive);
+        ic->focusIn();
+        instance->setCurrentInputMethod(ic, "pinyin", true);
+        const auto &context = ic->propertyAs<PinyinState>("pinyinState")->context_;
+        const auto type = [&](std::string_view code) {
+            ic->reset();
+            for (char key : code) {
+                frontend->call<ITestFrontend::keyEvent>(
+                    uuid, Key(static_cast<KeySym>(key)), false);
+            }
+            const auto list = ic->inputPanel().candidateList();
+            FCITX_ASSERT(list && list->size() && list->toBulk()) << code;
+            return list;
+        };
+        RawConfig config;
+        config.setValueByPath("Fuzzy/Correction", "QWERTY");
+        for (int size : {5, 7}) {
+            config.setValueByPath("PageSize", std::to_string(size));
+            instance->inputMethodEngine(ic)->setConfigForInputMethod(
+                *instance->inputMethodEntry(ic), config);
+            // Only matching rare-character slots can change. In particular,
+            // 适 and 栝 compete for the single 铦 slot, never the 落 slot.
+            const auto check = [&](std::string_view code, std::string_view page,
+                                   std::string_view displaced) {
+                const auto list = type(code);
+                FCITX_ASSERT(list->size() == size) << code;
+                std::string actual;
+                for (int i = 0; i < size; ++i) {
+                    actual += list->candidate(i).text().toString();
+                }
+                FCITX_ASSERT(actual == page) << code << size << actual;
+                for (auto word : utf8::MakeUTF8StringViewRange(displaced)) {
+                    const auto &item = list->toBulk()->candidateFromAll(
+                        findCandidateOrDie(ic, word));
+                    for (int i = 0; i < size; ++i) {
+                        FCITX_ASSERT(&list->candidate(i) != &item) << code << word;
+                    }
+                }
+            };
+            check("kuo", size == 5 ? "阔扩括廓蛞" : "阔扩括廓蛞适落", "铦栝");
+            check("hen", size == 5 ? "很恨狠痕佷" : "很恨狠痕佷哏跟", "噷");
+            check("cun", size == 5 ? "村存寸蹲皴" : "村存寸蹲皴吋邨", "竴");
+            check("zhun", size == 5 ? "准肫屯淳忳" : "准肫屯淳忳窀迍", "凖");
+            check("cen", size == 5 ? "岑涔梣参叄" : "岑涔梣参叄叅㞤", "㞥");
+        }
+        // Isolate the complete reading. For instance, qi and qie can both
+        // produce 砌 when the shorter inner segment is offered as a prefix.
+        config.setValueByPath("Fuzzy/Inner", "False");
+        config.setValueByPath("Fuzzy/InnerShort", "False");
+        config.setValueByPath("Fuzzy/Correction", "None");
+        config.setValueByPath("PinyinAnnotation", "Do not show");
+        instance->inputMethodEngine(ic)->setConfigForInputMethod(
+            *instance->inputMethodEntry(ic), config);
+        for (const auto &[code, readings] : rarePinyinReadings) {
+            const auto list = type(code);
+            const auto *bulk = list->toBulk();
+            const auto &raw = context.candidatesToCursor();
+            const auto score = [&](std::string_view word) {
+                const auto it = std::ranges::find_if(raw, [&](const auto &item) {
+                    return item.sentence().size() == 1 &&
+                           item.toString() == word &&
+                           context.candidateFullPinyin(item) == code;
+                });
+                FCITX_ASSERT(it != raw.end()) << code << word;
+                return it->sentence().front()->score();
+            };
+            std::unordered_set<std::string> replaced;
+            for (auto word : utf8::MakeUTF8StringViewRange(readings)) {
+                const int pos = findCandidateOrDie(ic, word);
+                FCITX_ASSERT(pos > 0) << code << word;
+                const auto &item = bulk->candidateFromAll(pos);
+                const bool deferred = item.isDeferredFallback();
+                if (code == "cen" && word == "参") {
+                    FCITX_ASSERT(!deferred && pos == 3);
+                } else if (code == "zhun" && (word == "屯" || word == "淳")) {
+                    FCITX_ASSERT(!deferred && pos < findCandidateOrDie(ic, "迍"));
+                } else if (code == "ang" && word == "仰") {
+                    FCITX_ASSERT(deferred && score(word) < score("㦹"));
+                } else if (code == "nun" && word == "媆") {
+                    FCITX_ASSERT(deferred && score(word) == score("黁"));
+                }
+                if (deferred) {
+                    continue;
+                }
+                // Each newly eligible reading needs a distinct lower-scoring,
+                // nonstandard alternative for this exact syllable behind it.
+                const auto value = score(word);
+                const bool displaced = std::ranges::any_of(raw, [&](const auto &other) {
+                    const auto &path = other.sentence();
+                    if (path.size() != 1 || path.front()->score() >= value ||
+                        context.candidateFullPinyin(other) != code) {
+                        return false;
+                    }
+                    const auto &text = path.front()->word();
+                    return utf8::length(text) == 1 &&
+                           !isStandardHanzi(utf8::getChar(text)) &&
+                           readings.find(text) == std::string_view::npos &&
+                           findCandidate(ic, text) > pos &&
+                           replaced.emplace(text).second;
+                });
+                FCITX_ASSERT(displaced) << code << word;
+            }
+        }
+        ic->reset();
+    });
+}
+
 void testPinyinAnnotation(Instance *instance) {
     static_assert(isStandardHanzi(U'你'));
     static_assert(isStandardHanzi(U'三'));
@@ -2812,6 +2926,7 @@ int main(int argc, char **testArgs) {
         return 0;
     }
     if (pinyinAnnotationOnly) {
+        testRareReadingRanking(&instance);
         testPinyinAnnotation(&instance);
         instance.eventDispatcher().schedule([&instance]() { instance.exit(); });
         instance.exec();
