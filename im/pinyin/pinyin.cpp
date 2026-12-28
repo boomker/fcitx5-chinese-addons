@@ -704,8 +704,8 @@ std::string getEncodedPinyin(const libime::SentenceResult &result) {
 // is typing something else.
 bool isTwoKeyShuangpin(const libime::PinyinContext &context,
                        std::string_view pinyin) {
-    return context.useShuangpin() && context.selectedLength() == 0 &&
-           context.size() == 2 && pinyin.size() == 2 &&
+    return context.useShuangpin() && pinyin.size() == 2 &&
+           context.size() - context.selectedLength() == 2 &&
            std::ranges::none_of(pinyin, [](char c) {
                return c == '\'' || charutils::isupper(c);
            });
@@ -2458,7 +2458,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 ? std::min<size_t>(configuredFrontSize,
                                    state->candidateQuotaPageSize_)
                 : configuredFrontSize;
-        const bool twoKey = isTwoKeyShuangpin(context, pyBeforeCursor);
+        const bool remainingPair = isTwoKeyShuangpin(context, pyBeforeCursor);
+        const bool twoKey = !selectedLength && remainingPair;
         const bool hasUpper =
             std::ranges::any_of(pyBeforeCursor, charutils::isupper);
         // Complete Shuangpin pairs can suppress spelling suggestions even
@@ -2736,8 +2737,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
         std::optional<int> recentReading;
         bool hasDeferredReading = false;
         std::optional<float> decodedCorrectionScore;
-        const bool groupedPair = twoKey && state->groupedInput_;
-        std::unordered_map<std::string, size_t> groupedCharacterSlots;
+        std::unordered_map<uint64_t, size_t> groupedCharacterSlots;
+        if (state->groupedInput_) {
+            groupedCharacterSlots.reserve(pinyinCandidates.size());
+        }
         PhraseReadingCache phraseReadingCache{
             pinyinhelper(), fallbackLookup_, {}, {}};
         for (size_t idx = 0; idx < pinyinCandidates.size(); ++idx) {
@@ -2792,12 +2795,15 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                                            phraseReadingCache)) {
                 continue;
             }
-            // A single character may match both keys or just the initial.
-            // Keep its rank, but prefer the path that consumes the whole pair.
+            // Different lengths leave different input to select next. Only
+            // for a final pair prefer the complete syllable in the first slot.
             size_t slot = candidates.size();
-            if (groupedPair && !pinned && utf8::length(candidateString) == 1) {
+            if (state->groupedInput_ && !pinned &&
+                utf8::length(candidateString) == 1) {
+                const uint64_t length = remainingPair ? 0 : candidateLength;
+                const auto key = (length << 32) | utf8::getChar(candidateString);
                 const auto [pos, inserted] =
-                    groupedCharacterSlots.try_emplace(candidateString, slot);
+                    groupedCharacterSlots.try_emplace(key, slot);
                 if (!inserted) {
                     slot = pos->second;
                     if (candidateLength <= candidates[slot]->selectLength()) {

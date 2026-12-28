@@ -395,11 +395,13 @@ void testUppercase(Instance *instance) {
     });
 }
 
+constexpr std::array<std::string_view, 18> groupedKeys = {
+    "q",  "we", "rt", "y",  "u", "io", "p", "a",  "sd",
+    "fg", "h",  "jk", "l;", "z", "xc", "v", "bn", "m"};
+
 void sendGroupedInput(AddonInstance *frontend, InputContext *ic,
                       std::string_view input) {
-    constexpr std::array<std::string_view, 18> groups = {
-        "q",  "we", "rt", "y",  "u", "io", "p", "a",  "sd",
-        "fg", "h",  "jk", "l;", "z", "xc", "v", "bn", "m"};
+    const auto &groups = groupedKeys;
     for (char chr : input) {
         if (chr == '\'') {
             frontend->call<ITestFrontend::keyEvent>(
@@ -441,6 +443,167 @@ void configureGroupedShuangpin(Instance *instance, InputContext *ic,
     instance->inputMethodEngine(ic)->setConfigForInputMethod(
         *instance->inputMethodEntry(ic), config);
     ic->reset();
+}
+
+void testGroupedShuangpinSingleKeys(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        for (const auto *profile : {"Xiaohe", "MS", "Ziguang", "GB Standard",
+                                    "Ziranma", "ABC", "Zhongwenzhixing",
+                                    "PinyinJiajia"}) {
+            const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+                "grouped-single-keys");
+            auto *ic = instance->inputContextManager().findByUUID(uuid);
+            ic->setCapabilityFlags(CapabilityFlag::Sensitive);
+            configureGroupedShuangpin(instance, ic, profile, 2);
+            RawConfig saved;
+            instance->inputMethodEngine(ic)
+                ->getConfigForInputMethod(*instance->inputMethodEntry(ic))
+                ->save(saved);
+            FCITX_ASSERT(saved.get("ShuangpinProfile")->value() == profile)
+                << profile << " " << saved.get("ShuangpinProfile")->value();
+            auto *state = ic->propertyAs<PinyinState>("pinyinState");
+            auto &context = state->context_;
+            for (const auto group : groupedKeys) {
+                ic->reset();
+                const auto key = group.front();
+                sendGroupedInput(frontend, ic, group.substr(0, 1));
+                FCITX_ASSERT(state->groupedInput_ && context.size() == 1)
+                    << profile << " " << key;
+                // Keep the decoder's first reading and relative order. Symbol
+                // children are separate actions and can share a display text.
+                std::unordered_set<std::string> seen;
+                std::vector<std::string> expected;
+                for (const auto &item : context.candidatesToCursor()) {
+                    auto text = item.toString();
+                    if (utf8::length(text) == 1 && seen.insert(text).second) {
+                        expected.push_back(std::move(text));
+                    }
+                }
+                std::vector<std::string> actual;
+                if (const auto list = ic->inputPanel().candidateList()) {
+                    const auto *bulk = list->toBulk();
+                    for (int i = 0; i < bulk->totalSize(); ++i) {
+                        const auto &word = bulk->candidateFromAll(i);
+                        auto text = word.text().toString();
+                        if (!word.sourceCandidate() && seen.contains(text)) {
+                            actual.push_back(std::move(text));
+                        }
+                    }
+                }
+                FCITX_ASSERT(actual == expected)
+                    << profile << " " << key << " expected " << expected.size()
+                    << " single characters, got " << actual.size();
+                if (key != 'l' && key != 's') {
+                    continue;
+                }
+                const std::string word = key == 'l' ? "了" : "的";
+                FCITX_ASSERT(std::ranges::count(actual, word) == 1)
+                    << profile << " " << word;
+                const auto &raw = context.candidatesToCursor();
+                const auto first =
+                    std::ranges::find_if(raw, [&](const auto &item) {
+                        return item.toString() == word;
+                    });
+                FCITX_ASSERT(first != raw.end());
+                const auto reading = context.candidateFullPinyin(*first);
+                std::string selected;
+                ScopedConnection onCommit =
+                    instance->connect<Instance::CommitFilter>(
+                        [&](InputContext *source, std::string &) {
+                            if (source == ic) {
+                                selected = context.selectedFullPinyin();
+                            }
+                        });
+                frontend->call<ITestFrontend::pushCommitExpectation>(word);
+                findAndSelectCandidate(ic, word);
+                FCITX_ASSERT(selected == reading && ic->inputPanel().empty())
+                    << profile << " " << word << " " << selected;
+            }
+            ic->reset();
+        }
+
+        // Ordinary 26-key Shuangpin still offers the separate readings.
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "ordinary-single-keys");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        configureGroupedShuangpin(instance, ic, "Xiaohe", 2);
+        for (const auto &[key, word] :
+             {std::pair{"l", "了"}, std::pair{"d", "的"}}) {
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key(key), false);
+            const auto *state = ic->propertyAs<PinyinState>("pinyinState");
+            FCITX_ASSERT(!state->groupedInput_ && !state->compactLayout_);
+            const auto &raw = state->context_.candidatesToCursor();
+            const auto readings = std::ranges::count_if(
+                raw, [&](const auto &item) { return item.toString() == word; });
+            FCITX_ASSERT(readings > 1);
+            FCITX_ASSERT(std::ranges::count(allCandidateTexts(ic), word) ==
+                         readings);
+            ic->reset();
+        }
+    });
+}
+
+void testGroupedShuangpinSelectionLengths(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "grouped-selection-lengths");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Sensitive);
+        ic->focusIn();
+        configureGroupedShuangpin(instance, ic, "Xiaohe", 2);
+        auto &context = ic->propertyAs<PinyinState>("pinyinState")->context_;
+
+        // After selecting a prefix, the last initial or pair should behave
+        // just like a fresh input. A complete pair wins over an initial.
+        for (const auto &[code, word] :
+             {std::pair{"nil", "了"}, std::pair{"nis", "的"},
+              std::pair{"nilw", "了"}, std::pair{"nisw", "的"}}) {
+            sendGroupedInput(frontend, ic, code);
+            findAndSelectCandidate(ic, "你");
+            FCITX_ASSERT(context.selectedLength() == 2);
+            FCITX_ASSERT(std::ranges::count(allCandidateTexts(ic), word) == 1)
+                << code << " " << word;
+            frontend->call<ITestFrontend::pushCommitExpectation>(
+                std::string("你") + word);
+            findAndSelectCandidate(ic, word);
+            FCITX_ASSERT(ic->inputPanel().empty()) << code;
+            ic->reset();
+        }
+
+        // Several readings can consume the same initial in a longer code.
+        for (const auto &[code, word] :
+             {std::pair{"lll", "了"}, std::pair{"sdl", "的"},
+              std::pair{"lllq", "了"}}) {
+            sendGroupedInput(frontend, ic, code);
+            FCITX_ASSERT(std::ranges::count(allCandidateTexts(ic), word) == 1)
+                << code << " " << word;
+            findAndSelectCandidate(ic, word);
+            FCITX_ASSERT(context.selectedLength() == 1);
+            ic->reset();
+        }
+
+        // Both le and liao are valid here. Select each displayed occurrence
+        // independently to verify that it still points to its decoder path.
+        std::unordered_set<size_t> lengths;
+        for (int occurrence : {0, 1}) {
+            sendGroupedInput(frontend, ic, "lwl");
+            const auto words = allCandidateTexts(ic);
+            FCITX_ASSERT(std::ranges::count(words, "了") == 2);
+            auto it = std::ranges::find(words, "了");
+            if (occurrence) {
+                it = std::find(std::next(it), words.end(), "了");
+            }
+            auto list = ic->inputPanel().candidateList();
+            list->toBulk()
+                ->candidateFromAll(std::distance(words.begin(), it))
+                .select(ic);
+            lengths.insert(context.selectedLength());
+            ic->reset();
+        }
+        FCITX_ASSERT(lengths.contains(1) && lengths.contains(2));
+    });
 }
 
 void testGroupedShuangpinSchemes(Instance *instance) {
@@ -2933,6 +3096,8 @@ int main(int argc, char **testArgs) {
         return 0;
     }
     if (groupedOnly) {
+        testGroupedShuangpinSingleKeys(&instance);
+        testGroupedShuangpinSelectionLengths(&instance);
         testGroupedShuangpinSchemes(&instance);
         testGroupedShuangpinEditing(&instance);
         testGroupedShuangpinRawCommit(&instance);
