@@ -6,6 +6,8 @@
 #include <functional>
 #include <cstdint>
 #include <fcitx/addoninstance.h>
+#include <optional>
+#include <string>
 #include <fcitx/candidateaction.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputcontext.h>
@@ -28,6 +30,8 @@ FCITX_ADDON_DECLARE_FUNCTION(
     bool(fcitx::InputContext *, const std::function<bool(const fcitx::CandidateWord &)> &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshAndroidCandidateFilter,
                              int(fcitx::InputContext *));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, replacementPreview,
+                             std::optional<std::string>(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, refreshCandidatePreedit,
                              void(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(

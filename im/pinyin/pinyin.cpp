@@ -112,8 +112,13 @@
 #include <luaaddon_public.h>
 #endif
 
-FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, pinyinBlockedWords,
-                             const std::unordered_set<std::string> *(fcitx::InputContext *, uint64_t &));
+FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, pinyinBlockFilter,
+                             std::function<bool(const std::string &)>(fcitx::InputContext *, uint64_t &));
+FCITX_ADDON_DECLARE_FUNCTION(AndroidFrontend, pinyinCandidateText,
+                             std::optional<std::string>(
+                                 fcitx::InputContext *, const std::string &, bool,
+                                 const std::string &, const std::vector<std::pair<size_t, bool>> &,
+                                 bool, bool));
 FCITX_ADDON_DECLARE_FUNCTION(Chttrans, outputConversionVersion,
                              uint64_t(fcitx::InputContext *));
 
@@ -661,7 +666,7 @@ public:
                                             std::string(word));
             return;
         }
-        inputContext->commitString(word_);
+        engine_->commitCandidate(inputContext, word_);
         engine_->doReset(inputContext);
     }
 
@@ -1289,7 +1294,54 @@ PinyinEngine::luaCandidateTrigger(InputContext *ic,
 }
 #endif
 
-std::string PinyinEngine::defaultSentence(InputContext *inputContext) const {
+std::optional<std::string> PinyinEngine::projectCandidate(
+    InputContext *ic, const std::string &text, bool prediction,
+    bool rawTail, bool commit) const {
+    auto *frontend = instance_->addonManager().addon("androidfrontend");
+    if (!frontend || text.empty()) return std::nullopt;
+    const auto *state = ic->propertyFor(&factory_);
+    std::vector<std::pair<size_t, bool>> selections;
+    if (!prediction && !state->selections_.empty()) {
+        selections.reserve(state->selections_.size());
+        for (const auto &choice : state->selections_) {
+            selections.emplace_back(choice.textEnd, choice.symbol);
+        }
+    }
+    if (rawTail && selections.empty()) return std::nullopt;
+    try {
+        return frontend->call<IAndroidFrontend::pinyinCandidateText>(
+            ic, state->scheme_, prediction, text, selections, rawTail, commit);
+    } catch (const std::runtime_error &error) {
+        if (std::string_view(error.what()) !=
+            IAndroidFrontend::pinyinCandidateText::Name::data()) throw;
+    }
+    return std::nullopt;
+}
+
+void PinyinEngine::commitCandidate(InputContext *ic, const std::string &text,
+                                   bool prediction, bool rawTail) const {
+    if (!projectCandidate(ic, text, prediction, rawTail, true)) {
+        ic->commitString(text);
+    }
+}
+
+void PinyinEngine::commitDefault(InputContext *ic) const {
+    bool raw = false;
+    const auto text = decodedSentence(ic, raw);
+    commitCandidate(ic, text, false, raw);
+}
+
+std::optional<std::string> PinyinEngine::replacementPreview(InputContext *ic) const {
+    const auto *state = ic->propertyFor(&factory_);
+    if (*config_.preeditMode != PreeditMode::CommitPreview ||
+        !state->literalInput_.empty() || state->context_.empty() ||
+        state->mode_ != PinyinMode::Normal) return std::nullopt;
+    const auto &preedit = ic->inputPanel().clientPreedit();
+    if (preedit.size() != 1) return std::nullopt;
+    return projectCandidate(ic, preedit.stringAt(0), false, state->previewRawTail_, false);
+}
+
+std::string PinyinEngine::decodedSentence(InputContext *inputContext, bool &raw) const {
     const auto &context = inputContext->propertyFor(&factory_)->context_;
     const auto &decoded = context.candidates();
     const auto *tab = currentPinyinTabbed(inputContext);
@@ -1345,7 +1397,10 @@ std::string PinyinEngine::defaultSentence(InputContext *inputContext) const {
     }
     // The full lattice still contains blocked results. Preserve all the
     // remaining input if filtering left only incomplete candidates.
-    if (blocked) return preeditCommitString(inputContext);
+    if (blocked) {
+        raw = true;
+        return preeditCommitString(inputContext);
+    }
 
     // A cursor inside a syllable can restrict the list to a prefix. Look
     // for a complete result in the full lattice without moving the cursor.
@@ -1368,6 +1423,7 @@ std::string PinyinEngine::defaultSentence(InputContext *inputContext) const {
         }
         return context.selectedSentence() + candidate.toString();
     }
+    raw = true;
     return preeditCommitString(inputContext);
 }
 
@@ -1398,9 +1454,10 @@ std::pair<Text, Text> PinyinEngine::preedit(InputContext *inputContext) const {
         }
         break;
     case PreeditMode::CommitPreview:
+        state->previewRawTail_ = false;
         clientPreedit.append(!state->literalInput_.empty()
                                  ? preeditWithCursor.first
-                                 : defaultSentence(inputContext),
+                                 : decodedSentence(inputContext, state->previewRawTail_),
                              TextFormatFlag::Underline);
         if (*config_.preeditCursorPositionAtBeginning) {
             clientPreedit.setCursor(0);
@@ -1711,12 +1768,11 @@ void PinyinEngine::setGroupedInput(InputContext *inputContext, bool grouped,
     // Finish the old composition before changing its interpretation. This
     // also handles a physical keyboard taking over from the compact layout.
     if (!state->context_.empty() || !state->literalInput_.empty()) {
-        const auto text = !state->literalInput_.empty() ||
-                                  state->context_.candidates().empty()
-                              ? preeditCommitString(inputContext)
-                              : defaultSentence(inputContext);
-        if (!text.empty()) {
-            inputContext->commitString(text);
+        if (!state->literalInput_.empty() || state->context_.candidates().empty()) {
+            const auto text = preeditCommitString(inputContext);
+            if (!text.empty()) commitCandidate(inputContext, text, false, true);
+        } else {
+            commitDefault(inputContext);
         }
         doReset(inputContext);
     }
@@ -1828,13 +1884,13 @@ bool PinyinEngine::applyCandidateBlocks(
     if (!tab) return false;
     auto *frontend = instance_->addonManager().addon("androidfrontend");
     uint64_t version = 0;
-    const std::unordered_set<std::string> *blocked = nullptr;
+    std::function<bool(const std::string &)> blocked;
     if (frontend) {
         try {
-            blocked = frontend->call<IAndroidFrontend::pinyinBlockedWords>(ic, version);
+            blocked = frontend->call<IAndroidFrontend::pinyinBlockFilter>(ic, version);
         } catch (const std::runtime_error &error) {
             if (std::string_view(error.what()) !=
-                IAndroidFrontend::pinyinBlockedWords::Name::data()) throw;
+                IAndroidFrontend::pinyinBlockFilter::Name::data()) throw;
         }
     }
     uint64_t conversion = 0;
@@ -1873,7 +1929,8 @@ bool PinyinEngine::applyCandidateBlocks(
             if (conversion == UINT64_MAX || state->blockCacheVersion_ != version ||
                 state->blockCacheConversion_ != conversion ||
                 state->blockCacheScheme_ != scheme) {
-                state->convertedBlocks_.clear();
+                state->convertedBlocks_.assign(65536, 0);
+                state->supplementaryBlocks_.assign(4096, 0);
                 state->blockCacheVersion_ = version;
                 state->blockCacheConversion_ = conversion;
                 state->blockCacheScheme_ = scheme;
@@ -1884,18 +1941,25 @@ bool PinyinEngine::applyCandidateBlocks(
                 // Short codes can generate thousands of the same Hanzi on
                 // successive keys. Keep phrase conversion context-sensitive.
                 if (text.size() == 1 && utf8::length(text.stringAt(0)) == 1) {
-                    auto &cache = state->convertedBlocks_;
-                    const auto &raw = text.stringAt(0);
-                    if (auto it = cache.find(raw); it != cache.end()) return it->second;
-                    const bool hit = blocked->contains(instance_->outputFilter(ic, text).toString());
-                    if (cache.size() < 4096) cache.emplace(raw, hit);
+                    const auto code = utf8::getChar(text.stringAt(0));
+                    if (code < state->convertedBlocks_.size()) {
+                        auto &slot = state->convertedBlocks_[code];
+                        if (!slot) {
+                            slot = blocked(instance_->outputFilter(ic, text).toString()) ? 2 : 1;
+                        }
+                        return slot == 2;
+                    }
+                    auto &slot = state->supplementaryBlocks_[code % state->supplementaryBlocks_.size()];
+                    if ((slot >> 1) == code) return (slot & 1) != 0;
+                    const bool hit = blocked(instance_->outputFilter(ic, text).toString());
+                    slot = (code << 1) | hit;
                     return hit;
                 }
-                return blocked->contains(instance_->outputFilter(ic, text).toString());
+                return blocked(instance_->outputFilter(ic, text).toString());
             }
-            if (text.size() != 1) return blocked->contains(text.toString());
+            if (text.size() != 1) return blocked(text.toString());
             const auto &raw = text.stringAt(0);
-            return blocked->size() == 1 ? raw == *blocked->begin() : blocked->contains(raw);
+            return blocked(raw);
         };
         const auto &decoded = state->context_.candidates();
         tab->defaultBlocked = !decoded.empty() && matches(Text(decoded.front().toString()));
@@ -2290,8 +2354,17 @@ bool PinyinEngine::isRareReading(const std::string &encoded,
            it->second.find(word) != std::string::npos;
 }
 
-void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQuota) {
+void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQuota,
+                            bool selectedSymbol) {
     auto *state = inputContext->propertyFor(&factory_);
+    const auto selected = state->context_.selectedLength();
+    auto &choices = state->selections_;
+    while (!choices.empty() && choices.back().inputEnd > selected) {
+        choices.pop_back();
+    }
+    if (selected && (choices.empty() || choices.back().inputEnd < selected)) {
+        choices.push_back({selected, state->context_.selectedSentence().size(), selectedSymbol});
+    }
     if (!preserveCandidateQuota) {
         state->candidateQuotaPageSize_ = 0;
     }
@@ -2538,7 +2611,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 }
             }
         }
-        inputContext->commitString(sentence);
+        commitCandidate(inputContext, sentence);
+        choices.clear();
         inputContext->updatePreedit();
         inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
         initPredict(inputContext);
@@ -4330,6 +4404,7 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
     }
     applyPredictionActionState(inputContext);
     auto *state = inputContext->propertyFor(&factory_);
+    state->scheme_ = entry.uniqueName();
     state->context_.setUseShuangpin(isShuangpinEntry(entry));
     state->context_.setShuangpinProfile(nullptr);
     state->context_.setCorrectionEnabled(true);
@@ -4367,12 +4442,11 @@ void PinyinEngine::deactivate(const fcitx::InputMethodEntry &entry,
 
         switch (*config_.switchInputMethodBehavior) {
         case SwitchInputMethodBehavior::CommitPreedit:
-            inputContext->commitString(preeditCommitString(inputContext));
+            commitCandidate(inputContext, preeditCommitString(inputContext), false, true);
             break;
         case SwitchInputMethodBehavior::CommitDefault: {
-            inputContext->commitString(state->literalInput_.empty()
-                                           ? defaultSentence(inputContext)
-                                           : preeditCommitString(inputContext));
+            if (state->literalInput_.empty()) commitDefault(inputContext);
+            else inputContext->commitString(preeditCommitString(inputContext));
             break;
         }
         case SwitchInputMethodBehavior::Clear:
@@ -5806,10 +5880,10 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             const bool plainEnter = originalKey.check(FcitxKey_Return) ||
                                     originalKey.check(FcitxKey_KP_Enter);
             if (plainEnter && !state->compactLayout_ && !state->groupedInput_) {
-                inputContext->commitString(preeditCommitString(inputContext));
+                commitCandidate(inputContext, preeditCommitString(inputContext), false, true);
             } else {
-                inputContext->commitString(preeditCommitString(
-                    inputContext, originalKey.states().test(KeyState::Shift)));
+                commitCandidate(inputContext, preeditCommitString(
+                    inputContext, originalKey.states().test(KeyState::Shift)), false, true);
             }
             buffer.clear();
             state->context_.clearContextWords();
@@ -5934,7 +6008,7 @@ void PinyinEngine::reset(const InputMethodEntry & /*entry*/,
 void PinyinEngine::selectEnglishCandidate(InputContext *inputContext,
                                           const std::string &text,
                                           std::string word) {
-    inputContext->commitString(text);
+    commitCandidate(inputContext, text);
     doReset(inputContext);
 
     auto *state = inputContext->propertyFor(&factory_);
@@ -5964,6 +6038,7 @@ void PinyinEngine::doReset(InputContext *inputContext) const {
     state->pendingShuangpinSelection_.reset();
     resetForgetCandidate(inputContext);
     state->mode_ = PinyinMode::Normal;
+    state->selections_.clear();
     state->context_.clear();
     state->context_.clearContextWords();
     state->predictWords_.reset();
@@ -6192,7 +6267,8 @@ void PinyinEngine::cloudPinyinSelected(InputContext *inputContext,
         }
     }
     state->context_.clear();
-    inputContext->commitString(selected + word);
+    commitCandidate(inputContext, selected + word);
+    state->selections_.clear();
     inputContext->inputPanel().reset();
     if (result.has_value()) {
         if (*config_.keepCurrentContext) {

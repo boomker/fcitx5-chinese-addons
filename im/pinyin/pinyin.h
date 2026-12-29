@@ -509,11 +509,24 @@ public:
     int keyReleased_ = -1;
     // Runtime viewport capacity, never written to the input-method config.
     int candidateViewportPageSize_ = 0;
+    // A decoded choice can contain several lattice words. Keep its boundary
+    // separate from the decoder's word history, which must remain original.
+    struct Selection {
+        size_t inputEnd;
+        size_t textEnd;
+        bool symbol;
+    };
+    std::vector<Selection> selections_;
+    std::string scheme_;
+    bool previewRawTail_ = false;
     // Cache only single-character conversion decisions, never input phrases.
     uint64_t blockCacheVersion_ = 0;
     uint64_t blockCacheConversion_ = 0;
     std::string blockCacheScheme_;
-    std::unordered_map<std::string, bool> convertedBlocks_;
+    // One byte per BMP code point. Supplementary characters share a
+    // direct-mapped cache with the full code point as a collision tag.
+    std::vector<uint8_t> convertedBlocks_;
+    std::vector<uint32_t> supplementaryBlocks_;
     // A stable quota budget for one input and viewport geometry.
     int candidateQuotaPageSize_ = 0;
     int keyReleasedIndex_ = -2;
@@ -573,7 +586,12 @@ public:
     void initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);
 
-    void updateUI(InputContext *inputContext, bool preserveCandidateQuota = false);
+    void updateUI(InputContext *inputContext, bool preserveCandidateQuota = false,
+                  bool selectedSymbol = false);
+    void commitCandidate(InputContext *ic, const std::string &text,
+                         bool prediction = false, bool rawTail = false) const;
+    std::optional<std::string> replacementPreview(InputContext *ic) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, replacementPreview);
     std::vector<CandidateAction>
     preeditSyllableActions(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, preeditSyllableActions);
@@ -685,7 +703,11 @@ private:
     bool applyCandidateBlocks(InputContext *ic, CommonCandidateList &list,
                               class PinyinCandidatePresentation *presentation,
                               bool tabChanged = false) const;
-    std::string defaultSentence(InputContext *inputContext) const;
+    std::optional<std::string> projectCandidate(
+        InputContext *ic, const std::string &text, bool prediction,
+        bool rawTail, bool commit) const;
+    void commitDefault(InputContext *ic) const;
+    std::string decodedSentence(InputContext *inputContext, bool &raw) const;
     std::pair<Text, Text> preedit(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext) const;
     std::string preeditCommitString(InputContext *inputContext,

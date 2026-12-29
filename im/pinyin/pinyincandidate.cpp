@@ -140,7 +140,7 @@ PinyinPredictCandidateWord::PinyinPredictCandidateWord(PinyinEngine *engine,
     : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
 
 void PinyinPredictCandidateWord::select(InputContext *inputContext) const {
-    inputContext->commitString(word_);
+    engine_->commitCandidate(inputContext, word_, true);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
         state->predictWords_.emplace();
@@ -162,7 +162,7 @@ PinyinPredictDictCandidateWord::PinyinPredictDictCandidateWord(
     : CandidateWord(Text(word)), engine_(engine), word_(std::move(word)) {}
 
 void PinyinPredictDictCandidateWord::select(InputContext *inputContext) const {
-    inputContext->commitString(word_);
+    engine_->commitCandidate(inputContext, word_, true);
     auto *state = inputContext->propertyFor(&engine_->factory());
     if (!state->predictWords_) {
         state->predictWords_.emplace();
@@ -199,7 +199,7 @@ StrokeCandidateWord::StrokeCandidateWord(PinyinEngine *engine, std::string hz,
 }
 
 void StrokeCandidateWord::select(InputContext *inputContext) const {
-    inputContext->commitString(hz_);
+    engine_->commitCandidate(inputContext, hz_);
     engine_->doReset(inputContext);
 }
 
@@ -266,7 +266,7 @@ void LuaCandidateWord::select(InputContext *inputContext) const {
         // A raw-code result consumes the entire composition without learning
         // a fabricated Chinese reading or leaving an undecoded suffix behind.
         const auto word = word_;
-        inputContext->commitString(word);
+        engine_->commitCandidate(inputContext, word);
         engine_->doReset(inputContext);
         return;
     }
@@ -337,7 +337,7 @@ void SymbolCandidateWord::selectSymbol(InputContext *inputContext,
         state->context_.size() - state->context_.selectedLength();
     segmentLength = std::min(segmentLength, candidateSegmentLength_);
     state->context_.selectCustom(segmentLength, symbol, encodedPinyin_);
-    engine_->updateUI(inputContext);
+    engine_->updateUI(inputContext, false, true);
 }
 
 SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,
