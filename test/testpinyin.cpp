@@ -2218,7 +2218,7 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         };
 
         // Pages may expose sparse native indices. Every object must remain
-        // selectable exactly once, even when one deep abbreviation is shown.
+        // selectable exactly once, including deferred and low-ranked items.
         constexpr size_t frontSize = 5;
         const auto verifyPage = [ic](bool expectAbbreviation) {
             auto list = ic->inputPanel().candidateList();
@@ -2229,21 +2229,19 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
                 return std::vector<std::string>{};
             }
             pages->setPage(0);
-            size_t symbols = 0;
-            size_t abbreviations = 0;
             std::vector<std::string> front;
-            for (int index = 0; index < list->size(); ++index) {
-                const auto &word = list->candidate(index);
+            int next = 0;
+            bool abbreviation = false;
+            for (int index = 0; index < bulk->totalSize(); ++index) {
+                const auto &word = bulk->candidateFromAll(index);
+                abbreviation |= word.isAbbreviation();
+                if (word.isDeferredFallback() || next >= list->size()) continue;
+                if (word.sourceCandidate() && word.sourceCandidate()->isDeferredFallback()) continue;
+                FCITX_ASSERT(&list->candidate(next++) == &word);
                 front.push_back(word.text().toString());
-                symbols += word.sourceCandidate() != nullptr;
-                if (word.isAbbreviation()) {
-                    abbreviations++;
-                    FCITX_ASSERT(word.isBestAbbreviation());
-                }
             }
-            FCITX_ASSERT(symbols <= 1) << front;
-            FCITX_ASSERT(abbreviations <= 1) << front;
-            if (expectAbbreviation) FCITX_ASSERT(abbreviations == 1) << front;
+            FCITX_ASSERT(next == list->size());
+            if (expectAbbreviation) FCITX_ASSERT(abbreviation) << front;
             std::unordered_set<const CandidateWord *> seen;
             for (int page = 0; page < pages->totalPages(); ++page) {
                 pages->setPage(page);
@@ -2265,7 +2263,7 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         FCITX_ASSERT(std::ranges::find(front, "空") != front.end()) << front;
 
         // Exact characters still precede one-key matches in the bulk order;
-        // the protected abbreviation is represented through page mapping.
+        // the first page no longer reserves an abbreviation slot.
         FCITX_ASSERT(findCandidateOrDie(ic, "控") < findCandidateOrDie(ic, "可"));
         FCITX_ASSERT(hasAdjacentSymbols(texts));
         auto candidateList = ic->inputPanel().candidateList();
@@ -2279,7 +2277,7 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         for (int index = 0; index < candidateList->toBulk()->totalSize(); ++index) {
             const auto &word = candidateList->toBulk()->candidateFromAll(index);
             const auto actions = actionable->candidateActions(word);
-            if (&word == head) {
+            if (word.sourceCandidate() && word.comment().toString() == "…") {
                 FCITX_ASSERT(!actions.empty());
                 for (const auto &action : actions) {
                     FCITX_ASSERT(action.icon() == "folded-symbol");
@@ -2300,8 +2298,7 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
             ic->reset();
         }
 
-        // Invalid pairs and syllables with few exact characters still show
-        // only their best abbreviation, with recovery occupying its own slot.
+        // Invalid pairs and rare syllables keep all ranked alternatives.
         type("bq");
         verifyPage(true);
         ic->reset();
@@ -2371,9 +2368,9 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         // A rare completion is still selectable, but cannot crowd the front
         // page of a longer input. A frequent longer word keeps its position.
         type("isha"); // i and o are adjacent on the same keyboard row.
-        FCITX_ASSERT(findCandidateOrDie(ic, "osha") >=
-                     static_cast<int>(frontSize))
-            << allCandidateTexts(ic);
+        FCITX_ASSERT(findCandidateOrDie(ic, "osha") >= 0);
+        const auto rarePage = verifyPage(false);
+        FCITX_ASSERT(std::ranges::find(rarePage, "osha") == rarePage.end());
         ic->reset();
         type("hello");
         FCITX_ASSERT(findCandidateOrDie(ic, "hello") <
@@ -2400,7 +2397,7 @@ void testTwoKeyShuangpinBalance(Instance *instance) {
         ic->reset();
 
         // Full pinyin preserves the relative order of characters and split
-        // dictionary words. Emoji still gets only one front-page position.
+        // dictionary words, with symbols following their own source.
         instance->setCurrentInputMethod(ic, "pinyin", true);
         configure(true);
         for (const auto input : {"xian", "yue", "bian"}) {

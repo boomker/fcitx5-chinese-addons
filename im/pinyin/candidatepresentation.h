@@ -6,6 +6,7 @@
 
 #include <fcitx-utils/key.h>
 #include <fcitx/candidatelist.h>
+#include "candidatebalance.h"
 #include <memory>
 #include <cstdint>
 #include <functional>
@@ -30,13 +31,18 @@ public:
     PinyinCandidatePresentation(std::shared_ptr<CommonCandidateList> original,
                                 const KeyList &selectionKeys,
                                 int configuredPageSize, int firstPageSize = 0,
-                                bool foldSymbols = true);
+                                bool foldSymbols = true,
+                                FirstPageCandidateQuotas quotas = {},
+                                bool twoKeyInput = false,
+                                bool shuangpinInput = false);
     ~PinyinCandidatePresentation() override;
 
     const std::shared_ptr<CommonCandidateList> &original() const {
         return original_;
     }
     bool dirty() const;
+    bool foldSymbols() const { return foldSymbols_; }
+    const std::vector<int> &viewportOrder() const { return viewportOrder_; }
     bool modified() const { return dirty_; }
     uint64_t generation() const;
     void refresh(bool resetPage = true);
@@ -75,10 +81,10 @@ public:
     void move(int from, int to) override;
 
 private:
-    using ViewportEntry = std::pair<const CandidateWord *, bool>;
     struct WordIdentity {
         const CandidateWord *word = nullptr;
         std::string symbol;
+        bool operator==(const WordIdentity &) const = default;
     };
     struct RawWordState {
         const CandidateWord *word;
@@ -119,8 +125,12 @@ private:
     bool dirty_ = false;
     bool automaticSymbols_ = true;
     bool foldSymbols_ = true;
+    FirstPageCandidateQuotas quotas_;
+    bool twoKeyInput_ = false;
+    bool shuangpinInput_ = false;
     const CandidateWord *firstSymbolSource_ = nullptr;
-    std::vector<ViewportEntry> firstPage_;
+    std::vector<WordIdentity> firstPage_;
+    std::vector<int> viewportOrder_;
     std::vector<RawWordState> rawState_;
     std::unordered_set<const CandidateWord *> removedWords_;
     mutable uint64_t generation_ = 0;

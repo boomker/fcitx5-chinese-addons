@@ -58,13 +58,11 @@ void verifyPolicy(InputContext *ic, int capacity) {
     const int originalPage = paged->currentPage();
     std::unordered_set<const CandidateWord *> first;
     paged->setPage(0);
-    size_t emojis = 0;
     for (int index = 0; index < list->size(); ++index) {
         const auto *word = &list->candidate(index);
         first.insert(word);
-        emojis += word->sourceCandidate() != nullptr;
     }
-    FCITX_ASSERT(emojis <= 1);
+
     FCITX_ASSERT(list->size() <= capacity);
     std::unordered_set<const CandidateWord *> seen;
     for (int page = 0; page < paged->totalPages(); ++page) {
@@ -251,7 +249,7 @@ int main() {
         list->toActionable()->triggerAction(list->candidate(2), actions[0].id());
         FCITX_ASSERT(!ic->inputPanel().candidateList());
 
-        // Filtering removes earlier phrases, but must not promote multiple emoji runs.
+        // Filtering keeps symbol groups and tab selection intact.
         instance.setCurrentInputMethod(ic, "shuangpin", true);
         configure();
         type("ks");
@@ -322,8 +320,7 @@ int main() {
         list = ic->inputPanel().candidateList();
         for (int index = 0; index < list->size(); ++index) {
             const auto *source = list->candidate(index).sourceCandidate();
-            FCITX_ASSERT(!source || !source->isAbbreviation() ||
-                         source->isBestAbbreviation());
+
             if (source) {
                 bool sourceVisible = false;
                 for (int ordinal = 0; ordinal < list->size(); ++ordinal)
@@ -333,69 +330,62 @@ int main() {
         }
         verifyPolicy(ic, 3);
 
-        // Recompute two-key quotas from the current measured capacity. A
-        // changed ordering rejects the old identities before the next probe.
+        // Quotas are independent of page size. A wider measured viewport
+        // can show more ordinary candidates without changing bulk identities.
         configure();
         RawConfig twoKeyConfig;
         instance.inputMethodEngine(ic)->getConfigForInputMethod(
             *instance.inputMethodEntry(ic))->save(twoKeyConfig);
+        for (const auto *key : {"FirstPageSymbolQuota", "FirstPageMixedEnglishQuota",
+                               "FirstPageAbbreviationQuota", "FirstPageCorrectionQuota",
+                               "FirstPageTwoKeyWordQuota"}) {
+            FCITX_ASSERT(twoKeyConfig.valueByPath(key) &&
+                         *twoKeyConfig.valueByPath(key) == "-1");
+        }
         twoKeyConfig.setValueByPath("PageSize", "7");
         twoKeyConfig.setValueByPath("FoldSymbolCandidates", "False");
         twoKeyConfig.setValueByPath("SpellEnabled", "False");
+        twoKeyConfig.setValueByPath("FirstPageSymbolQuota", "0");
+        twoKeyConfig.setValueByPath("FirstPageTwoKeyWordQuota", "0");
         instance.inputMethodEngine(ic)->setConfigForInputMethod(
             *instance.inputMethodEntry(ic), twoKeyConfig);
         type("bh");
-        int quotaBudget = 7;
+        list = ic->inputPanel().candidateList();
+        const auto initialRoots = roots(ic);
+        std::vector<const CandidateWord *> eligible;
+        bool sawSymbol = false;
+        bool sawWord = false;
+        for (int index = 0; index < list->toBulk()->totalSize(); ++index) {
+            const auto &word = list->toBulk()->candidateFromAll(index);
+            if (word.sourceCandidate()) sawSymbol = true;
+            else if (utf8::length(word.text().toString()) > 1) sawWord = true;
+            else if (!word.isDeferredFallback()) eligible.push_back(&word);
+        }
+        FCITX_ASSERT(sawSymbol && sawWord && eligible.size() >= 7);
+        const auto *excluded = *std::ranges::find_if(initialRoots, [](const auto *word) {
+            return utf8::length(word->text().toString()) > 1;
+        });
+        prefix = {excluded};
+        FCITX_ASSERT(!pinyin->call<IPinyinEngine::setCandidateViewport>(
+            ic, 1, prefix, nullptr, false));
         for (const int capacity : {7, 5, 6, 5, 7, 5}) {
-            const auto oldList = ic->inputPanel().candidateList();
-            auto proposed = roots(ic);
-            proposed.resize(std::min(proposed.size(), static_cast<size_t>(capacity)));
-            const bool accepted = pinyin->call<IPinyinEngine::setCandidateViewport>(
-                ic, capacity, proposed, nullptr, false);
-            FCITX_ASSERT(accepted == (capacity >= quotaBudget));
-            quotaBudget = std::min(quotaBudget, capacity);
-            if (!accepted) {
-                FCITX_ASSERT(ic->inputPanel().candidateList() != oldList);
-            }
-            list = ic->inputPanel().candidateList();
-            if (capacity == 5) {
-                FCITX_ASSERT(list->size() == 5);
-                size_t singles = 0;
-                for (int index = 0; index < list->size(); ++index) {
-                    const auto &word = list->candidate(index);
-                    FCITX_ASSERT(!word.sourceCandidate());
-                    singles += utf8::length(word.text().toString()) == 1 &&
-                               !word.isFallback() && !word.isDeferredFallback();
-                }
-                FCITX_ASSERT(singles == 4);
-            }
-            std::vector<const CandidateWord *> current;
-            for (int index = 0; index < list->size(); ++index)
-                current.push_back(&list->candidate(index));
+            prefix.assign(eligible.begin(), eligible.begin() + capacity);
             FCITX_ASSERT(pinyin->call<IPinyinEngine::setCandidateViewport>(
-                ic, capacity, current, nullptr, false));
+                ic, capacity, prefix, nullptr, false));
+            FCITX_ASSERT(roots(ic) == initialRoots && list->size() == capacity);
+            for (int index = 0; index < capacity; ++index)
+                FCITX_ASSERT(&list->candidate(index) == prefix[index]);
             verifyPolicy(ic, capacity);
         }
-        const CandidateWord *deferredSymbol = nullptr;
-        list = ic->inputPanel().candidateList();
-        for (int index = 0; index < list->toBulk()->totalSize(); ++index) {
-            const auto *word = &list->toBulk()->candidateFromAll(index);
-            if (word->sourceCandidate()) {
-                FCITX_ASSERT(word->isDeferredFallback());
-                deferredSymbol = word;
-            }
-        }
-        FCITX_ASSERT(deferredSymbol);
-        prefix = {deferredSymbol->sourceCandidate(), deferredSymbol};
-        FCITX_ASSERT(!pinyin->call<IPinyinEngine::setCandidateViewport>(
-            ic, 5, prefix, deferredSymbol->sourceCandidate(), false));
-        // Returning to automatic pages starts a new budget for a new geometry.
-        FCITX_ASSERT(!pinyin->call<IPinyinEngine::setCandidateViewport>(
-            ic, 0, std::vector<const CandidateWord *>{}, nullptr, true));
-        FCITX_ASSERT(ic->inputPanel().candidateList() != list);
         FCITX_ASSERT(pinyin->call<IPinyinEngine::setCandidateViewport>(
             ic, 0, std::vector<const CandidateWord *>{}, nullptr, true));
         verifyPolicy(ic, 7);
+        for (int index = 0; index < list->size(); ++index)
+            FCITX_ASSERT(&list->candidate(index) == eligible[index]);
+        twoKeyConfig.setValueByPath("FirstPageSymbolQuota", "-1");
+        twoKeyConfig.setValueByPath("FirstPageTwoKeyWordQuota", "-1");
+        instance.inputMethodEngine(ic)->setConfigForInputMethod(
+            *instance.inputMethodEntry(ic), twoKeyConfig);
 
         // With symbols disabled, abbreviation paging still maps sparse native
         // indices; promoting a page hint must never mutate the bulk order.
@@ -420,13 +410,8 @@ int main() {
         const auto bulkBefore = roots(ic);
         FCITX_ASSERT(std::find(bulkBefore.begin(), bulkBefore.begin() + 3,
                               bestAbbreviation) == bulkBefore.begin() + 3);
-        bool abbreviationOnPage = false;
-        for (int index = 0; index < list->size(); ++index) {
-            abbreviationOnPage |= &list->candidate(index) == bestAbbreviation;
-            FCITX_ASSERT(!list->candidate(index).isAbbreviation() ||
-                         list->candidate(index).isBestAbbreviation());
-        }
-        FCITX_ASSERT(abbreviationOnPage);
+        for (int index = 0; index < list->size(); ++index)
+            FCITX_ASSERT(&list->candidate(index) == bulkBefore[index]);
         verifyPolicy(ic, 3);
         prefix = {bulkBefore.front(), bestAbbreviation};
         FCITX_ASSERT(pinyin->call<IPinyinEngine::setCandidateViewport>(ic, 2, prefix, nullptr, false));
@@ -489,10 +474,12 @@ int main() {
         FCITX_ASSERT(candidateReadings.size() == correctionReadings.size());
         FCITX_ASSERT(singleCandidates > 3);
         FCITX_ASSERT(bestAbbreviation);
-        abbreviationOnPage = false;
-        for (int index = 0; index < list->size(); ++index)
-            abbreviationOnPage |= &list->candidate(index) == bestAbbreviation;
-        FCITX_ASSERT(abbreviationOnPage);
+        int ordinal = 0;
+        for (const auto *word : roots(ic)) {
+            if (ordinal == list->size()) break;
+            if (!word->isDeferredFallback())
+                FCITX_ASSERT(&list->candidate(ordinal++) == word);
+        }
         verifyPolicy(ic, 3);
         frontend->call<ITestFrontend::pushCommitExpectation>(
             bestAbbreviation->text().toString());
@@ -522,6 +509,45 @@ int main() {
             FCITX_ASSERT(roots(ic) == bulkBefore);
             verifyPolicy(ic, 6);
         }
+        // A two-key pure abbreviation belongs to both categories. Either
+        // zero suppresses it, and even an entirely deferred list is pageable.
+        for (const auto *key : {"FirstPageTwoKeyWordQuota", "FirstPageAbbreviationQuota",
+                                "FirstPageCorrectionQuota"}) {
+            configure(false);
+            RawConfig limits;
+            auto *engine = instance.inputMethodEngine(ic);
+            const auto &entry = *instance.inputMethodEntry(ic);
+            engine->getConfigForInputMethod(entry)->save(limits);
+            limits.setValueByPath("SpellEnabled", "False");
+            limits.setValueByPath("FirstPageAbbreviationQuota", "-1");
+            limits.setValueByPath("FirstPageTwoKeyWordQuota", "-1");
+            limits.setValueByPath("FirstPageCorrectionQuota", "-1");
+            limits.setValueByPath(key, "0");
+            engine->setConfigForInputMethod(entry, limits);
+            const bool correction = std::string_view(key) == "FirstPageCorrectionQuota";
+            type(correction ? "fqyi" : "ks");
+            list = ic->inputPanel().candidateList();
+            const auto target = [&](const CandidateWord &word) {
+                return correction ? pinyin->call<IPinyinEngine::candidateIsShuangpinCorrection>(&word)
+                                  : word.isAbbreviation() && utf8::length(word.text().toString()) > 1;
+            };
+            for (int j = 0; j < list->size(); ++j) FCITX_ASSERT(!target(list->candidate(j)));
+            FCITX_ASSERT(pinyin->call<IPinyinEngine::filterAndroidCandidates>(ic, target));
+            FCITX_ASSERT(list->toBulk()->totalSize() > 0) << key;
+            FCITX_ASSERT(list->size() == 0 && list->cursorIndex() == -1);
+            FCITX_ASSERT(list->toPageable()->hasNext());
+            verifyPolicy(ic, 3);
+            list->toPageable()->next();
+            FCITX_ASSERT(list->size() > 0 && list->cursorIndex() == 0);
+            FCITX_ASSERT(target(list->candidate(0)));
+            const auto text = list->candidate(0).text().toString();
+            frontend->call<ITestFrontend::pushCommitExpectation>(text);
+            type("1");
+            FCITX_ASSERT(!ic->inputPanel().candidateList());
+            limits.setValueByPath(key, "-1");
+            engine->setConfigForInputMethod(entry, limits);
+        }
+
         // A rare long-word completion must not fill the floating homepage
         // when an exact initial abbreviation is available.
         for (const bool symbols : {false, true}) {

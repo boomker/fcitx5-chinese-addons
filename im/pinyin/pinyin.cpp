@@ -2354,8 +2354,7 @@ bool PinyinEngine::isRareReading(const std::string &encoded,
            it->second.find(word) != std::string::npos;
 }
 
-void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQuota,
-                            bool selectedSymbol) {
+void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
     auto *state = inputContext->propertyFor(&factory_);
     const auto selected = state->context_.selectedLength();
     auto &choices = state->selections_;
@@ -2364,9 +2363,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
     }
     if (selected && (choices.empty() || choices.back().inputEnd < selected)) {
         choices.push_back({selected, state->context_.selectedSentence().size(), selectedSymbol});
-    }
-    if (!preserveCandidateQuota) {
-        state->candidateQuotaPageSize_ = 0;
     }
     if (state->literalInput_.empty()) {
         state->englishInput_ = false;
@@ -2691,13 +2687,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
 
         // The front page is what a user sees without paging or expanding.
         constexpr size_t minFrontSize = 5;
-        const auto configuredFrontSize =
-            std::max<size_t>(minFrontSize, *config_.pageSize);
-        const auto frontSize =
-            state->candidateQuotaPageSize_ > 0
-                ? std::min<size_t>(configuredFrontSize,
-                                   state->candidateQuotaPageSize_)
-                : configuredFrontSize;
+        const auto frontSize = std::max<size_t>(minFrontSize, *config_.pageSize);
         const bool remainingPair = isTwoKeyShuangpin(context, pyBeforeCursor);
         const bool twoKey = !selectedLength && remainingPair;
         const bool hasUpper =
@@ -3081,8 +3071,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                         recentReading = pinyinCandidate->candidateIndex();
                     }
                 }
-                if (!state->compactLayout_ && !state->groupedInput_ &&
-                    codeCandidates.empty()) {
+                if (!state->compactLayout_ && !state->groupedInput_) {
                     pinyinCandidate->setAbbreviationHint(
                         context.isShuangpinAbbreviation(candidate),
                         context.isBestShuangpinAbbreviation(candidate));
@@ -3154,14 +3143,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             // Custom phrases are merged by display position below.
             for (size_t i = ordinaryBegin; i < candidates.size(); ++i) {
                 candidates[i]->setSortOrder({i - ordinaryBegin, ordinaryBegin});
-                // A long abbreviation can displace several complete words
-                // on a phone. Once full pairs can fill a normal first row,
-                // leave abbreviations in score order without reserving space.
-                if (preferredEnd - ordinaryBegin >= minFrontSize &&
-                    candidates[i]->isAbbreviation()) {
-                    static_cast<PinyinCandidateWord &>(*candidates[i])
-                        .setAbbreviationHint(false, false);
-                }
             }
         }
         if (decodedCorrectionScore) {
@@ -3260,12 +3241,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             return extras;
         };
 
-        std::vector<std::unique_ptr<SymbolCandidateWord>> deferredSymbols;
-        // With foldSymbols only the first symbol is listed and carries the
-        // others. Independent front-page runs wait until after the page.
         const auto appendCandidate =
             [&](std::unique_ptr<PinyinAbstractCandidateWord> candidatePtr,
-                CandidateExtras extras, bool foldSymbols, bool deferSymbols) {
+                CandidateExtras extras, bool foldSymbols) {
                 // Candidate pointer shall still valid here.
                 auto *candidate = candidatePtr.get();
                 if (!codeCandidateSet.empty() &&
@@ -3301,29 +3279,19 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                             this, symbols[i], encodedPinyin,
                             candidate->selectLength(), isFull,
                             pinyinCandidateIndex, candidate);
-                    symbolCandidate->setDeferredFromFirstPage(deferSymbols);
                     if (foldSymbols) {
                         symbolCandidate->setFoldedSymbols(
                             {std::next(symbols.begin()), symbols.end()});
                     }
-                    if (deferSymbols) {
-                        symbolCandidate->setSourceComment(
-                            candidate->text().toString());
-                        deferredSymbols.push_back(std::move(symbolCandidate));
-                    } else {
-                        candidateList->append(std::move(symbolCandidate));
-                    }
+                    candidateList->append(std::move(symbolCandidate));
                 }
             };
 
-        // Two shuangpin keys get their characters and words balanced. Any
-        // other input keeps its order apart from rare English words.
         std::vector<CandidateExtras> extras;
         std::vector<CandidateInfo> infos;
         extras.reserve(candidates.size());
         infos.reserve(candidates.size());
         const bool foldSymbolCandidates = *config_.foldSymbolCandidates;
-        bool firstPageEnglish = false;
         for (const auto &candidate : candidates) {
             const auto candidateString = candidate->text().toString();
             const auto &extra =
@@ -3339,7 +3307,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                                   return isCommonEnglish(word, completion) ||
                                          englishFrequency(word) > 0;
                               });
-            bool englishFirstPageEligible = true;
             if (auto *spell = dynamic_cast<SpellCandidateWord *>(candidate.get())) {
                 const bool rare = kind == CandidateKind::RareEnglish;
                 spell->setRareEnglish(rare);
@@ -3347,25 +3314,25 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 const bool tooLong =
                     matchedLength > maxEnglishLengthOnFirstPage(
                                         pyBeforeCursor.size());
-                if (rare || tooLong || std::exchange(firstPageEnglish, true)) {
+                if (rare || tooLong) {
                     spell->deferFromFirstPage();
                 }
-                englishFirstPageEligible = !spell->isDeferredFallback();
             }
-            infos.push_back(
-                {kind,
-                 extra.lua.size() + (!foldSymbolCandidates && extra.symbols
-                                         ? extra.symbols->size()
-                                         : 0),
-                 foldSymbolCandidates && extra.symbols &&
-                     !extra.symbols->empty(),
-                 candidate->isBestAbbreviation(),
-                 extra.symbols ? extra.symbols->size() : 0,
-                 englishFirstPageEligible});
+            infos.push_back({kind, foldSymbolCandidates && extra.symbols &&
+                                       !extra.symbols->empty()});
         }
-        auto placements =
-            twoKey ? balanceTwoKeyCandidates(infos, {.frontSize = frontSize})
-                   : arrangeCandidates(infos, frontSize);
+        auto placements = placeCandidatesInOrder(infos);
+        // Keep the existing decoder guard for a guessed single at the head.
+        // Apply it before score-ranked recovery and learned preferences.
+        if (!infos.empty() && infos.front().kind == CandidateKind::LooseSingle) {
+            const auto exact = std::ranges::find_if(infos, [](const auto &info) {
+                return info.kind == CandidateKind::Single ||
+                       info.kind == CandidateKind::Phrase;
+            });
+            if (exact != infos.end()) {
+                promoteCandidatePreservingPins(placements, infos, exact - infos.begin());
+            }
+        }
         const bool rankLearnedShuangpinSelections =
             correction.has_value() || state->groupedInput_;
         const auto scope = rankLearnedShuangpinSelections &&
@@ -3389,8 +3356,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
               !learnedReading(correction->encodedPinyin, correction->word)));
         const auto correctionIndex = candidates.size();
         if (correction && !deferredCorrection) {
-            // Keep the native list in score order. Only the measured UI row
-            // may reserve slot two when at least four candidates fit.
+            // Ordinary corrections compete at their decoder score.
             const auto position = std::ranges::find_if(
                 placements, [&](const auto &placement) {
                     const auto *candidate = dynamic_cast<PinyinCandidateWord *>(
@@ -3408,8 +3374,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             infos.push_back({utf8::length(correction->word) == 1
                                  ? CandidateKind::LooseSingle
                                  : CandidateKind::LoosePhrase,
-                             0, false});
-            placements.insert(position, {correctionIndex, false, false});
+                             false});
+            placements.insert(position, {correctionIndex, false});
         }
         if (rankLearnedShuangpinSelections &&
             hasShuangpinSelections(shuangpinHistory_, scope)) {
@@ -3445,7 +3411,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
             std::vector<CandidateInfo> rankedInfos;
             for (const auto index : base)
                 rankedInfos.push_back(infos[index]);
-            placements = placeCandidatesInOrder(rankedInfos, frontSize);
+            placements = placeCandidatesInOrder(rankedInfos);
             for (auto &placement : placements)
                 placement.index = base[placement.index];
         }
@@ -3467,17 +3433,11 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                 }
             }
         }
-        for (const auto &[index, foldSymbols, deferSymbols] : placements) {
+        for (const auto &[index, foldSymbols] : placements) {
             appendCandidate(std::move(candidates[index]),
-                            std::move(extras[index]), foldSymbols,
-                            deferSymbols);
+                            std::move(extras[index]), foldSymbols);
         }
         const auto deferredStart = std::max(frontSize, codeCandidates.size());
-        auto symbolIndex =
-            std::min<size_t>(deferredStart, candidateList->totalSize());
-        for (auto &symbol : deferredSymbols) {
-            candidateList->insert(symbolIndex++, std::move(symbol));
-        }
         if (deferredCorrection) {
             candidateList->insert(
                 afterLegalCorrection
@@ -3517,15 +3477,23 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool preserveCandidateQu
                                    word.sourceCandidate();
         }
         applyCandidateBlocks(inputContext, *candidateList, nullptr);
+        const auto quota = [](int value) -> std::optional<size_t> {
+            return value < 0 ? std::nullopt : std::optional<size_t>(value);
+        };
+        FirstPageCandidateQuotas quotas{
+            quota(*config_.firstPageSymbolQuota),
+            quota(*config_.firstPageMixedEnglishQuota),
+            quota(*config_.firstPageAbbreviationQuota),
+            quota(*config_.firstPageCorrectionQuota),
+            quota(*config_.firstPageTwoKeyWordQuota)};
         if ((*config_.symbolsEnabled && *config_.foldSymbolCandidates) ||
-            needsFirstPagePolicy || correction) {
-            // A deep score-ranked recovery also needs the measured viewport
-            // when symbol folding and protected abbreviations are absent.
+            needsFirstPagePolicy || correction || quotas.configured()) {
             std::shared_ptr<CommonCandidateList> original(std::move(candidateList));
             inputPanel.setCandidateList(std::make_unique<PinyinCandidatePresentation>(
                 std::move(original), selectionKeys_, *config_.pageSize,
                 state->candidateViewportPageSize_,
-                *config_.symbolsEnabled && *config_.foldSymbolCandidates));
+                *config_.symbolsEnabled && *config_.foldSymbolCandidates,
+                std::move(quotas), twoKey, context.useShuangpin()));
         } else {
             inputPanel.setCandidateList(std::move(candidateList));
         }
@@ -4249,6 +4217,9 @@ PinyinEngine::ensurePerImConfig(const std::string &uniqueName) const {
         // The plain pinyin entry has no shuangpin-specific options.
         config.showShuangpinMode.annotation().setHidden(true);
         config.shuangpinInitialFuzzy.annotation().setHidden(true);
+        config.firstPageAbbreviationQuota.annotation().setHidden(true);
+        config.firstPageCorrectionQuota.annotation().setHidden(true);
+        config.firstPageTwoKeyWordQuota.annotation().setHidden(true);
     }
     // cannot use the lazy FCITX_ADDON_DEPENDENCY_LOADER accessor here because
     // this method is const.
@@ -4754,6 +4725,15 @@ bool PinyinEngine::candidateViewportPolicyEnabled(InputContext *inputContext) co
     return presentation && !presentation->dirty();
 }
 
+std::vector<int> PinyinEngine::candidateViewportOrder(
+    InputContext *inputContext, bool &fold) const {
+    const auto *presentation = dynamic_cast<const PinyinCandidatePresentation *>(
+        inputContext->inputPanel().candidateList().get());
+    if (!presentation || presentation->dirty()) return {};
+    fold = presentation->foldSymbols();
+    return presentation->viewportOrder();
+}
+
 uint64_t PinyinEngine::candidateViewportGeneration(InputContext *inputContext) const {
     if (!inputContext) return 0;
     const auto *presentation = dynamic_cast<const PinyinCandidatePresentation *>(
@@ -4770,42 +4750,21 @@ bool PinyinEngine::setCandidateViewport(
     auto *presentation = dynamic_cast<PinyinCandidatePresentation *>(
         inputContext->inputPanel().candidateList().get());
     bool sourceInPrefix = firstSymbolSource == nullptr;
-    size_t symbolCount = 0;
+    std::unordered_set<const CandidateWord *> seen;
     for (const auto *word : firstPageCandidates) {
-        bool current = false;
-        for (int index = 0; index < presentation->totalSize(); ++index)
-            current |= &presentation->candidateFromAll(index) == word;
-        if (!current) return false;
+        const bool eligible = std::ranges::any_of(
+            presentation->viewportOrder(), [&](int index) {
+                return &presentation->candidateFromAll(index) == word;
+            });
+        if (!eligible || !seen.insert(word).second) return false;
         if (const auto *symbol = dynamic_cast<const SymbolCandidateWord *>(word)) {
-            if (symbol->isDeferredFromFirstPage()) return false;
-            ++symbolCount;
+            if (!seen.contains(symbol->sourceCandidate())) return false;
             sourceInPrefix |= symbol->sourceCandidate() == firstSymbolSource;
         }
     }
-    if ((!automaticSymbols && symbolCount > 1) || !sourceInPrefix) return false;
+    if (!sourceInPrefix) return false;
     auto *state = inputContext->propertyFor(&factory_);
     state->candidateViewportPageSize_ = firstPageSize;
-    const auto &context = state->context_;
-    const auto *tabbed = currentPinyinTabbed(inputContext);
-    if (state->literalInput_.empty() && context.cursor() == context.size() &&
-        (!tabbed || !tabbed->hasFilter()) &&
-        isTwoKeyShuangpin(context, context.userInput())) {
-        const int configured = std::max(5, *config_.pageSize);
-        const int previous = state->candidateQuotaPageSize_ > 0
-                                 ? std::min(configured, state->candidateQuotaPageSize_)
-                                 : configured;
-        // Replacing a wide word or emoji can increase the displayed count.
-        // Keep the budget monotonic until input or geometry resets it.
-        state->candidateQuotaPageSize_ =
-            automaticSymbols ? 0 : std::min(previous, firstPageSize);
-        const int next = state->candidateQuotaPageSize_ > 0
-                             ? state->candidateQuotaPageSize_ : configured;
-        if (previous != next) {
-            updateUI(inputContext, true);
-            // The old native indices belong to the replaced list.
-            return false;
-        }
-    }
     if (presentation->setViewport(firstPageSize, firstPageCandidates,
                                   firstSymbolSource, automaticSymbols)) {
         updatePreedit(inputContext);

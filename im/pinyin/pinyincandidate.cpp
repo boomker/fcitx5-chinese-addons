@@ -337,7 +337,7 @@ void SymbolCandidateWord::selectSymbol(InputContext *inputContext,
         state->context_.size() - state->context_.selectedLength();
     segmentLength = std::min(segmentLength, candidateSegmentLength_);
     state->context_.selectCustom(segmentLength, symbol, encodedPinyin_);
-    engine_->updateUI(inputContext, false, true);
+    engine_->updateUI(inputContext, true);
 }
 
 SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,

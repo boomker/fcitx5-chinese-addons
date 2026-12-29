@@ -208,6 +208,26 @@ FCITX_CONFIGURATION(
                                 _("Show symbol candidates"), true};
     Option<bool> foldSymbolCandidates{this, "FoldSymbolCandidates",
                                       _("Fold emoji"), false};
+    Option<int, IntConstrain, DefaultMarshaller<int>, OptionalHideInDescription>
+        firstPageSymbolQuota{this, "FirstPageSymbolQuota",
+                             _("First-page emoji and symbol maximum"), -1,
+                             IntConstrain(-1, 99)};
+    Option<int, IntConstrain, DefaultMarshaller<int>, OptionalHideInDescription>
+        firstPageMixedEnglishQuota{this, "FirstPageMixedEnglishQuota",
+                                   _("First-page mixed-Pinyin English maximum"), -1,
+                                   IntConstrain(-1, 99)};
+    Option<int, IntConstrain, DefaultMarshaller<int>, OptionalHideInDescription>
+        firstPageAbbreviationQuota{this, "FirstPageAbbreviationQuota",
+                                   _("First-page Shuangpin abbreviation maximum"), -1,
+                                   IntConstrain(-1, 99)};
+    Option<int, IntConstrain, DefaultMarshaller<int>, OptionalHideInDescription>
+        firstPageCorrectionQuota{this, "FirstPageCorrectionQuota",
+                                 _("First-page Shuangpin correction maximum"), -1,
+                                 IntConstrain(-1, 99)};
+    Option<int, IntConstrain, DefaultMarshaller<int>, OptionalHideInDescription>
+        firstPageTwoKeyWordQuota{this, "FirstPageTwoKeyWordQuota",
+                                 _("First-page two-key Shuangpin word maximum"), -1,
+                                 IntConstrain(-1, 99)};
     Option<bool> chaiziEnabled{this, "ChaiziEnabled",
                                _("Show Chaizi candidates"), true};
     Option<bool> extBEnabled{
@@ -527,8 +547,6 @@ public:
     // direct-mapped cache with the full code point as a collision tag.
     std::vector<uint8_t> convertedBlocks_;
     std::vector<uint32_t> supplementaryBlocks_;
-    // A stable quota budget for one input and viewport geometry.
-    int candidateQuotaPageSize_ = 0;
     int keyReleasedIndex_ = -2;
     uint64_t lastKeyPressedTime_ = 0;
 };
@@ -586,8 +604,7 @@ public:
     void initPredict(InputContext *inputContext);
     void updatePredict(InputContext *inputContext);
 
-    void updateUI(InputContext *inputContext, bool preserveCandidateQuota = false,
-                  bool selectedSymbol = false);
+    void updateUI(InputContext *inputContext, bool selectedSymbol = false);
     void commitCandidate(InputContext *ic, const std::string &text,
                          bool prediction = false, bool rawTail = false) const;
     std::optional<std::string> replacementPreview(InputContext *ic) const;
@@ -605,6 +622,8 @@ public:
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, refreshCandidatePreedit);
     void updateFilter(InputContext *inputContext);
     bool candidateViewportPolicyEnabled(InputContext *inputContext) const;
+    std::vector<int> candidateViewportOrder(InputContext *inputContext, bool &fold) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateViewportOrder);
     uint64_t candidateViewportGeneration(InputContext *inputContext) const;
     bool setCandidateViewport(
         InputContext *inputContext, int firstPageSize,

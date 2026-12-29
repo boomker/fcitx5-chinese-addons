@@ -15,6 +15,8 @@
 
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportPolicyEnabled,
                              bool(fcitx::InputContext *));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportOrder,
+                             std::vector<int>(fcitx::InputContext *, bool &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportGeneration,
                              uint64_t(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidatePinyinAnnotationOnTop,

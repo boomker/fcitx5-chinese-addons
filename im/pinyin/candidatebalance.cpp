@@ -6,9 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <fcitx-utils/charutils.h>
-#include <initializer_list>
 #include <iterator>
-#include <numeric>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -100,308 +98,14 @@ constexpr std::string_view commonShortEnglishWords[] = {
 
 static_assert(std::ranges::is_sorted(commonShortEnglishWords));
 
-bool isLoose(CandidateKind kind) {
-    return kind == CandidateKind::LooseSingle ||
-           kind == CandidateKind::LoosePhrase;
-}
-
-// Whether the candidate spells exactly the input, or was put in its place
-// regardless of the input.
-bool spellsInput(CandidateKind kind) {
-    return !isLoose(kind) && kind != CandidateKind::RareEnglish;
-}
-
-// Whether the kind uses up the front page allowance for words.
-bool isWord(CandidateKind kind) {
-    switch (kind) {
-    case CandidateKind::Phrase:
-    case CandidateKind::Sentence:
-    case CandidateKind::LoosePhrase:
-    case CandidateKind::CommonEnglish:
-    case CandidateKind::PinnedPhrase:
-        return true;
-    case CandidateKind::Single:
-    case CandidateKind::LooseSingle:
-    case CandidateKind::RareEnglish:
-    case CandidateKind::PinnedSingle:
-        break;
-    }
-    return false;
-}
-
-// The candidates in engine order, except that a guessed single character
-// gives the lead to the first character or dictionary word the input spells.
-std::vector<size_t> leadingOrder(std::span<const CandidateInfo> candidates) {
-    std::vector<size_t> order(candidates.size());
-    std::iota(order.begin(), order.end(), size_t{0});
-    if (candidates.empty() ||
-        candidates.front().kind != CandidateKind::LooseSingle) {
-        return order;
-    }
-    const auto lead =
-        std::ranges::find_if(candidates, [](const CandidateInfo &candidate) {
-            return candidate.kind == CandidateKind::Single ||
-                   candidate.kind == CandidateKind::Phrase;
-        });
-    if (lead != candidates.end()) {
-        const auto index = std::distance(candidates.begin(), lead);
-        std::rotate(order.begin(), order.begin() + index,
-                    order.begin() + index + 1);
-    }
-    return order;
-}
-
-// Counts the slots of the front page while candidates are placed.
-class FrontPage {
-public:
-    explicit FrontPage(size_t size) : size_(size) {}
-
-    bool full() const { return used_ >= size_; }
-
-    // Only the first run of symbols may use a front-page slot. Other runs
-    // wait until after the front page, without being folded into that run.
-    CandidatePlacement place(size_t index, const CandidateInfo &candidate,
-                             bool deferSymbols = false) {
-        const auto deferredSymbolCount =
-            deferSymbols && !candidate.hasSymbol
-                ? std::min(candidate.symbolCount, candidate.attachedCount)
-                : 0;
-        used_ += 1 + candidate.attachedCount - deferredSymbolCount;
-        const bool symbolOnFront =
-            candidate.hasSymbol && !deferSymbols && !full();
-        const bool foldSymbols = symbolOnFront && !hasSymbol_;
-        const bool deferOtherSymbols = symbolOnFront && hasSymbol_;
-        if (foldSymbols) {
-            used_++;
-            hasSymbol_ = true;
-        }
-        return {index, foldSymbols, deferSymbols || deferOtherSymbols};
-    }
-
-private:
-    size_t size_;
-    size_t used_ = 0;
-    bool hasSymbol_ = false;
-};
-
-// Groups of the candidates behind the front page of a two key input, in
-// their order.
-enum RestGroup : size_t {
-    RestPinned,
-    RestSingle,
-    RestPhrase,
-    RestRareEnglish,
-    RestLoose,
-    RestGroupCount,
-};
-
-RestGroup restGroup(CandidateKind kind) {
-    switch (kind) {
-    case CandidateKind::PinnedSingle:
-    case CandidateKind::PinnedPhrase:
-        return RestPinned;
-    case CandidateKind::Single:
-        return RestSingle;
-    case CandidateKind::Phrase:
-    case CandidateKind::Sentence:
-    case CandidateKind::CommonEnglish:
-        return RestPhrase;
-    case CandidateKind::RareEnglish:
-        return RestRareEnglish;
-    case CandidateKind::LooseSingle:
-    case CandidateKind::LoosePhrase:
-        break;
-    }
-    return RestLoose;
-}
-
 } // namespace
 
 std::vector<CandidatePlacement>
-balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
-                        const TwoKeyBalanceLimits &limits) {
+placeCandidatesInOrder(std::span<const CandidateInfo> candidates) {
     std::vector<CandidatePlacement> result;
     result.reserve(candidates.size());
-    std::array<std::vector<size_t>, RestGroupCount> rest;
-
-    FrontPage front(limits.frontSize);
-    const auto exactSingles = static_cast<size_t>(std::ranges::count(
-        candidates, CandidateKind::Single, &CandidateInfo::kind));
-    const bool hasEnglishCandidate = std::ranges::any_of(
-        candidates, [](const CandidateInfo &candidate) {
-            return candidate.kind == CandidateKind::CommonEnglish &&
-                   candidate.englishFirstPageEligible;
-        });
-    const auto pinnedPhrases = static_cast<size_t>(std::ranges::count(
-        candidates, CandidateKind::PinnedPhrase, &CandidateInfo::kind));
-    const bool hasChineseWord = std::ranges::any_of(
-        candidates, [](const CandidateInfo &candidate) {
-            return candidate.kind != CandidateKind::CommonEnglish &&
-                   (isWord(candidate.kind) || candidate.bestAbbreviation);
-        });
-    const size_t primaryChineseWords =
-        std::max(pinnedPhrases, hasChineseWord ? size_t{1} : size_t{0});
-    const size_t primaryWords =
-        primaryChineseWords + (hasEnglishCandidate ? 1 : 0);
-    size_t primaryAttachedCount = 0;
-    bool hasPrimaryChinese = false;
-    bool hasPrimaryEnglish = false;
-    for (const auto &candidate : candidates) {
-        const bool primaryChinese =
-            candidate.kind == CandidateKind::PinnedPhrase ||
-            (!pinnedPhrases && !hasPrimaryChinese &&
-             candidate.kind != CandidateKind::CommonEnglish &&
-             (isWord(candidate.kind) || candidate.bestAbbreviation));
-        const bool primaryEnglish =
-            hasEnglishCandidate && !hasPrimaryEnglish &&
-            candidate.kind == CandidateKind::CommonEnglish &&
-            candidate.englishFirstPageEligible;
-        if (!primaryChinese && !primaryEnglish)
-            continue;
-        const auto symbolsAttached =
-            candidate.hasSymbol ? size_t{0} : candidate.symbolCount;
-        primaryAttachedCount +=
-            candidate.attachedCount -
-            std::min(candidate.attachedCount, symbolsAttached);
-        hasPrimaryChinese |= primaryChinese;
-        hasPrimaryEnglish |= primaryEnglish;
-    }
-    const auto exactSinglesNeeded =
-        limits.frontSize > primaryWords + primaryAttachedCount
-            ? limits.frontSize - primaryWords - primaryAttachedCount
-            : 0;
-    const bool exactSinglesFillPage =
-        limits.frontPhrases > 0 && primaryChineseWords > 0 &&
-        exactSinglesNeeded > 0 &&
-        exactSingles >= exactSinglesNeeded;
-    const auto chineseWordLimit =
-        exactSinglesFillPage
-            ? std::min(limits.frontPhrases, primaryChineseWords)
-            : limits.frontPhrases;
-    size_t chineseWords = static_cast<size_t>(std::ranges::any_of(
-        candidates, &CandidateInfo::bestAbbreviation));
-    // Presentation can bring the best abbreviation onto the first page
-    // from deeper in the list. It uses one of the word slots.
-    size_t phrases =
-        std::ranges::any_of(candidates, &CandidateInfo::bestAbbreviation);
-    bool english = false;
-    const auto placeOnFront = [&](size_t index) {
-        const auto &candidate = candidates[index];
-        if (isWord(candidate.kind) && !candidate.bestAbbreviation) {
-            phrases++;
-        }
-        english |= candidate.kind == CandidateKind::CommonEnglish;
-        const bool deferSymbols =
-            exactSinglesFillPage && candidate.symbolCount > 0;
-        result.push_back(front.place(index, candidate, deferSymbols));
-        if (isWord(candidate.kind) &&
-            candidate.kind != CandidateKind::CommonEnglish &&
-            !candidate.bestAbbreviation) {
-            ++chineseWords;
-        }
-    };
-
-    // Whether a word was held back. Only the characters of the syllable may
-    // overtake it, so the candidates the engine ranks below it wait as well.
-    bool held = false;
-    for (const auto index : leadingOrder(candidates)) {
-        const auto &candidate = candidates[index];
-        const auto kind = candidate.kind;
-        const bool chineseWord =
-            (isWord(kind) && kind != CandidateKind::CommonEnglish) ||
-            candidate.bestAbbreviation;
-        const bool deferredEnglish =
-            kind == CandidateKind::CommonEnglish &&
-            !candidate.englishFirstPageEligible;
-        bool onFront = !front.full() && kind != CandidateKind::RareEnglish &&
-                       !deferredEnglish &&
-                       !(english && kind == CandidateKind::CommonEnglish);
-        // A pinned word stays even when the allowance is used up.
-        if (onFront && chineseWord && kind != CandidateKind::PinnedPhrase &&
-            !candidate.bestAbbreviation &&
-            ((exactSinglesFillPage && chineseWords >= chineseWordLimit) ||
-             phrases >= limits.frontPhrases)) {
-            onFront = false;
-            held = true;
-        }
-        if (held && isLoose(kind)) {
-            onFront = false;
-        }
-        if (onFront) {
-            placeOnFront(index);
-        } else {
-            rest[restGroup(kind)].push_back(index);
-        }
-    }
-
-    // Too few characters to fill the front page: the keys abbreviate a word
-    // then, so the words that were held back take the room that is left.
-    for (const auto group : {RestSingle, RestPhrase, RestLoose}) {
-        std::erase_if(rest[group], [&](size_t index) {
-            const auto &candidate = candidates[index];
-            if (front.full() ||
-                (candidate.kind == CandidateKind::CommonEnglish &&
-                 (!candidate.englishFirstPageEligible || english))) {
-                return false;
-            }
-            placeOnFront(index);
-            return true;
-        });
-    }
-
-    for (const auto &group : rest) {
-        for (const auto index : group) {
-            result.push_back(
-                {index, false,
-                 exactSinglesFillPage && candidates[index].symbolCount > 0});
-        }
-    }
-    return result;
-}
-
-std::vector<CandidatePlacement>
-placeCandidatesInOrder(std::span<const CandidateInfo> candidates,
-                       size_t frontSize) {
-    FrontPage front(frontSize);
-    std::vector<CandidatePlacement> result;
-    result.reserve(candidates.size());
-    for (size_t i = 0; i < candidates.size(); ++i) {
-        result.push_back(front.place(i, candidates[i]));
-    }
-    return result;
-}
-
-std::vector<CandidatePlacement>
-arrangeCandidates(std::span<const CandidateInfo> candidates, size_t frontSize) {
-    std::vector<CandidatePlacement> result;
-    result.reserve(candidates.size());
-
-    FrontPage front(frontSize);
-    // Rare English words that are still waiting for their place.
-    std::vector<size_t> waiting;
-    const auto release = [&]() {
-        for (const auto index : waiting) {
-            result.push_back(front.place(index, candidates[index]));
-        }
-        waiting.clear();
-    };
-    auto pending =
-        std::ranges::count_if(candidates, spellsInput, &CandidateInfo::kind);
-    for (const auto index : leadingOrder(candidates)) {
-        const auto &candidate = candidates[index];
-        if (candidate.kind == CandidateKind::RareEnglish) {
-            waiting.push_back(index);
-            continue;
-        }
-        result.push_back(front.place(index, candidate));
-        if (spellsInput(candidate.kind)) {
-            pending--;
-        }
-        if (pending == 0 && front.full()) {
-            release();
-        }
-    }
-    release();
+    for (size_t i = 0; i < candidates.size(); ++i)
+        result.push_back({i, candidates[i].hasSymbol});
     return result;
 }
 
@@ -427,137 +131,114 @@ bool promoteCandidatePreservingPins(
 
 FirstPageCandidateOrder
 abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
-                           size_t capacity) {
-    const auto count = candidates.size();
-    std::vector<size_t> order(count);
-    std::iota(order.begin(), order.end(), size_t{0});
-    const auto best = std::ranges::find_if(candidates, &FirstPageCandidateInfo::bestAbbreviation);
-    const bool hasBest = best != candidates.end();
-    const bool hasLua =
-        std::ranges::any_of(candidates, &FirstPageCandidateInfo::luaCandidate);
-    capacity = std::min(capacity, count);
-    // A deferred head must go through placement even on a one-slot Lua page.
-    if (!capacity || (capacity == 1 && !candidates.front().deferredFallback &&
-                      (candidates.front().fallback || hasLua)) ||
-        (!hasBest &&
-         std::ranges::none_of(candidates,
-                              &FirstPageCandidateInfo::deferredFallback)))
-        return {std::move(order), capacity};
-    const auto requestedCapacity = capacity;
-    const auto bestIndex = static_cast<size_t>(best - candidates.begin());
-    std::vector<bool> used(count, false);
-    std::vector<bool> reserved(count, false);
-    for (size_t index = 0; index < count; ++index) {
-        if (candidates[index].fixed) used[index] = reserved[index] = true;
-    }
-    const auto fallback =
-        hasBest && capacity >= 4
-            ? std::ranges::find_if(candidates,
-                                   &FirstPageCandidateInfo::fallback)
-            : candidates.end();
-    constexpr size_t fallbackSlot = 1;
-    if (fallback != candidates.end() && !reserved[fallbackSlot]) {
-        const auto index = static_cast<size_t>(fallback - candidates.begin());
-        if (!candidates[index].fixed && index != bestIndex) {
-            order[fallbackSlot] = index;
-            used[index] = reserved[fallbackSlot] = true;
-        }
-    }
-    std::vector<size_t> frontSlots;
-    for (size_t index = 0; index < capacity; ++index)
-        if (!reserved[index]) frontSlots.push_back(index);
-    const auto delayed = [&](size_t index) {
-        const auto &candidate = candidates[index];
-        return candidate.deferredFallback ||
-               (hasBest &&
-                (candidate.rareEnglish ||
-                 ((candidate.abbreviation || candidate.rareCompletion) &&
-                  index != bestIndex)));
-    };
+                           size_t capacity,
+                           const FirstPageCandidateQuotas &quotas) {
+    capacity = std::min(capacity, candidates.size());
     std::vector<size_t> front;
-    for (size_t index = 0; index < count && front.size() < frontSlots.size(); ++index)
-        if (!used[index] && !delayed(index)) front.push_back(index);
-    // The only visible slot belongs to the leading eligible match.
-    if (capacity > 1 && hasBest && !used[bestIndex] && !frontSlots.empty() &&
-        std::ranges::find(front, bestIndex) == front.end()) {
-        if (front.size() < frontSlots.size()) front.push_back(bestIndex);
-        else front.back() = bestIndex;
+    front.reserve(candidates.size());
+    std::vector<bool> selected(candidates.size(), false);
+    std::vector<size_t> fixed;
+    size_t symbols = 0;
+    size_t english = 0;
+    size_t abbreviations = 0;
+    size_t corrections = 0;
+    size_t chineseWords = 0;
+    const auto within = [](const std::optional<size_t> &limit, size_t used) {
+        return !limit || used < *limit;
+    };
+    for (size_t index = 0; index < candidates.size(); ++index) {
+        const auto &candidate = candidates[index];
+        if (candidate.fixed) {
+            fixed.push_back(index);
+            selected[index] = true;
+            continue;
+        }
+        if (candidate.deferredFallback ||
+            (candidate.source && (*candidate.source >= index ||
+                                  !selected[*candidate.source]))) continue;
+        const bool allowed =
+            (!candidate.symbol || within(quotas.symbols, symbols)) &&
+            (!candidate.mixedPinyinEnglish ||
+             within(quotas.mixedPinyinEnglish, english)) &&
+            (!candidate.pureAbbreviation ||
+             within(quotas.pureAbbreviations, abbreviations)) &&
+            (!candidate.correction ||
+             within(quotas.corrections, corrections)) &&
+            (!candidate.twoKeyChineseWord ||
+             within(quotas.twoKeyChineseWords, chineseWords));
+        if (allowed) {
+            selected[index] = true;
+            front.push_back(index);
+            symbols += candidate.symbol;
+            english += candidate.mixedPinyinEnglish;
+            abbreviations += candidate.pureAbbreviation;
+            corrections += candidate.correction;
+            chineseWords += candidate.twoKeyChineseWord;
+        }
     }
-    for (size_t index = 0; index < front.size(); ++index) {
-        order[frontSlots[index]] = front[index];
-        used[front[index]] = reserved[frontSlots[index]] = true;
-    }
-    std::vector<size_t> rest;
-    for (size_t index = 0; index < count; ++index)
-        if (!used[index])
-            rest.push_back(index);
-    if (hasBest) {
-        std::ranges::stable_partition(
-            rest, [&](size_t index) { return !delayed(index); });
-    }
+    // Fill gaps before a pin from the next movable items. If there are not
+    // enough eligible items, compact the remaining pins without empty slots.
+    std::vector<size_t> order;
+    order.reserve(candidates.size());
+    const auto count = fixed.size() + front.size();
     size_t next = 0;
-    for (size_t index = 0; index < count; ++index)
-        if (!reserved[index]) order[index] = rest[next++];
-    size_t fixedBoundary = 0;
-    for (size_t ordinal = 0; ordinal < capacity; ++ordinal)
-        if (candidates[order[ordinal]].fixed) fixedBoundary = ordinal + 1;
-    for (size_t ordinal = 0; ordinal < capacity; ++ordinal) {
-        const auto index = order[ordinal];
-        if (!candidates[index].fixed && !candidates[index].bestAbbreviation && delayed(index)) {
-            // A fixed user slot outranks hiding an extra abbreviation needed
-            // to occupy the preceding page position. No placeholders are added.
-            capacity = std::max(ordinal, fixedBoundary);
-            break;
-        }
-    }
-    if (capacity < 4 && fallback != candidates.end()) {
-        // Deferring extra abbreviations can leave fewer visible candidates
-        // than the configured capacity. Recompute without a reserved recovery.
-        std::vector<FirstPageCandidateInfo> unpinned(candidates.begin(), candidates.end());
-        for (auto &candidate : unpinned) candidate.fallback = false;
-        return abbreviationFirstPageOrder(unpinned, requestedCapacity);
-    }
-    // Reservations may split a Lua run, including at the page boundary. Move
-    // those intruders before the visible run without changing page membership.
-    // Identify runs in engine order; unrelated Lua runs must stay independent.
-    if (!hasLua)
-        return {std::move(order), capacity};
-    std::vector<size_t> luaRuns(count, count);
-    size_t run = count;
-    for (size_t index = 0; index < count; ++index) {
-        if (!candidates[index].luaCandidate) {
-            run = count;
+    size_t pin = 0;
+    size_t overflow = std::lower_bound(fixed.begin(), fixed.end(), count) - fixed.begin();
+    for (size_t j = 0; j < count; ++j) {
+        if (pin < fixed.size() && fixed[pin] == j) {
+            order.push_back(fixed[pin++]);
+        } else if (next < front.size()) {
+            order.push_back(front[next++]);
         } else {
-            if (run == count) run = index;
-            luaRuns[index] = run;
+            order.push_back(fixed[overflow++]);
         }
     }
-    std::vector<size_t> lastLuaPosition(count, 0);
-    for (size_t position = 0; position < count; ++position) {
-        const auto id = luaRuns[order[position]];
-        if (id != count) lastLuaPosition[id] = position;
-    }
-    size_t activeRun = count;
-    size_t runStart = 0;
-    for (size_t position = 0; position < capacity; ++position) {
-        const auto index = order[position];
-        if (candidates[index].fixed) {
-            // Explicit user slots still win over presentation hints.
-            activeRun = count;
-        } else if (const auto id = luaRuns[index]; id != count) {
-            if (id != activeRun) {
-                activeRun = id;
-                runStart = position;
+    // Filling a skipped slot must not put a generated symbol before its
+    // pinned source. Prefer a later independent root for that slot.
+    if (!fixed.empty()) {
+        std::fill(selected.begin(), selected.end(), false);
+        for (auto it = order.begin(); it != order.end(); ++it) {
+            const auto source = candidates[*it].source;
+            if (source && !selected[*source]) {
+                // Prefer a standalone root so its own symbols do not get
+                // stranded behind the pin. Out-of-range pins can fill gaps.
+                auto root = order.end();
+                for (auto pos = it + 1; pos != order.end(); ++pos) {
+                    const auto index = *pos;
+                    if ((candidates[index].fixed && index < count) ||
+                        candidates[index].source) continue;
+                    if (root == order.end()) root = pos;
+                    if (index + 1 == candidates.size() ||
+                        candidates[index + 1].source != index) {
+                        root = pos;
+                        break;
+                    }
+                }
+                if (root != order.end()) {
+                    // Rotate only the movable entries. A swap would reverse
+                    // siblings when two symbols precede the next free root.
+                    auto displaced = *root;
+                    for (auto slot = it; slot != root + 1; ++slot) {
+                        if (!candidates[*slot].fixed || *slot >= count)
+                            std::swap(displaced, *slot);
+                    }
+                } else {
+                    const auto parent = std::find(it + 1, order.end(), *source);
+                    // No root can fill the gap. Compact the conflicting
+                    // range in native order, preserving earlier pins too.
+                    std::sort(it, parent + 1);
+                }
             }
-        } else if (activeRun != count && position < lastLuaPosition[activeRun]) {
-            std::rotate(order.begin() + runStart, order.begin() + position,
-                        order.begin() + position + 1);
-            ++runStart;
-        } else {
-            activeRun = count;
+            selected[*it] = true;
         }
     }
-    return {std::move(order), capacity};
+    const auto length = std::min(capacity, order.size());
+    order.resize(length);
+    std::fill(selected.begin(), selected.end(), false);
+    for (const auto index : order) selected[index] = true;
+    for (size_t index = 0; index < candidates.size(); ++index)
+        if (!selected[index]) order.push_back(index);
+    return {std::move(order), length};
 }
 
 bool isCommonShortEnglishWord(std::string_view word) {

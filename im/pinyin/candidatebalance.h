@@ -5,6 +5,7 @@
 #define _FCITX_PINYIN_CANDIDATEBALANCE_H_
 
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -37,18 +38,7 @@ enum class CandidateKind {
 
 struct CandidateInfo {
     CandidateKind kind = CandidateKind::LooseSingle;
-    // Number of extra candidates always listed after this one, including Lua
-    // results and symbols when folding is disabled.
-    size_t attachedCount = 0;
-    // Whether a foldable run of symbols such as emoji follows this one.
     bool hasSymbol = false;
-    bool bestAbbreviation = false;
-    // Number of symbols attached to this candidate, including choices folded
-    // behind a visible symbol head.
-    size_t symbolCount = 0;
-    // Common English candidates deferred by length or rank cannot use the
-    // homepage's shared word allowance.
-    bool englishFirstPageEligible = true;
 };
 
 struct CandidatePlacement {
@@ -57,10 +47,6 @@ struct CandidatePlacement {
     // Whether only the first symbol of the candidate is listed, with the
     // others folded into it. All symbols are listed otherwise.
     bool foldSymbols = false;
-    // An independent run that would use another front-page symbol slot is
-    // listed in full immediately after the front page instead.
-    bool deferSymbols = false;
-
     bool operator==(const CandidatePlacement &other) const = default;
 };
 
@@ -70,60 +56,34 @@ bool promoteCandidatePreservingPins(
     std::span<CandidatePlacement> placements,
     std::span<const CandidateInfo> candidates, size_t preferredIndex);
 
-// Both functions below take the candidates in engine order and place every
-// one of them exactly once. They share two rules:
-//
-// - A single character that is merely a guess, such as a correction, does not
-//   lead the list while the input spells a character or a dictionary word.
-//   The first of those leads instead.
-// - The front page has at most one symbol. The first run is folded into its
-//   first symbol; independent runs that would also land there wait until
-//   immediately after the front page. Runs behind it are listed in full.
-
-struct TwoKeyBalanceLimits {
-    // Number of candidates that count as the front page.
-    size_t frontSize = 5;
-    // Words (Chinese and English together) allowed on the front page.
-    size_t frontPhrases = 2;
-};
-
-// Lay out the candidates of a two key shuangpin input. The two keys spell one
-// syllable, but abbreviation matching also reads them as the initials of a two
-// character word, which buries the characters of the syllable.
-//
-// When exact syllable characters can fill the page alongside one Chinese word
-// and one English word (when available), they take priority over extra Chinese
-// abbreviation words and symbol entries. If the characters run out, held-back
-// words take the room that is left.
-//
-// Behind the front page come the remaining characters of the syllable, then
-// the remaining words, then the rare English words, and finally everything
-// else. Engine order is kept inside each of these groups.
+// Keep the decoder order until explicit preferences have been applied.
 std::vector<CandidatePlacement>
-balanceTwoKeyCandidates(std::span<const CandidateInfo> candidates,
-                        const TwoKeyBalanceLimits &limits = {});
-
-// Lay out the candidates of any other input. Engine order is kept, except that
-// rare English words wait until the front page is full and every candidate
-// that spells exactly the input has been placed.
-std::vector<CandidatePlacement>
-arrangeCandidates(std::span<const CandidateInfo> candidates,
-                  size_t frontSize = 5);
-
-// Personal preference already determined the order; only apply symbol folding.
-std::vector<CandidatePlacement>
-placeCandidatesInOrder(std::span<const CandidateInfo> candidates,
-                       size_t frontSize = 5);
+placeCandidatesInOrder(std::span<const CandidateInfo> candidates);
 
 struct FirstPageCandidateInfo {
     bool fixed = false;
-    bool abbreviation = false;
-    bool bestAbbreviation = false;
-    bool fallback = false;
     bool deferredFallback = false;
-    bool rareEnglish = false;
-    bool rareCompletion = false;
-    bool luaCandidate = false;
+    std::optional<size_t> source;
+    bool symbol = false;
+    bool mixedPinyinEnglish = false;
+    bool pureAbbreviation = false;
+    bool correction = false;
+    bool twoKeyChineseWord = false;
+};
+
+// Missing limits mean unlimited. Zero is a real limit that defers every
+// candidate in that category from the first page.
+struct FirstPageCandidateQuotas {
+    std::optional<size_t> symbols;
+    std::optional<size_t> mixedPinyinEnglish;
+    std::optional<size_t> pureAbbreviations;
+    std::optional<size_t> corrections;
+    std::optional<size_t> twoKeyChineseWords;
+
+    bool configured() const {
+        return symbols || mixedPinyinEnglish || pureAbbreviations ||
+               corrections || twoKeyChineseWords;
+    }
 };
 
 struct FirstPageCandidateOrder {
@@ -131,13 +91,12 @@ struct FirstPageCandidateOrder {
     size_t firstPageSize = 0;
 };
 
-// Page mapping only: keep every fixed slot and the ordinary relative order.
-// Reserve the second slot for recovery only with at least four visible items,
-// and a slot for the best abbreviation when at least two items fit.
-// Other abbreviations wait behind the front page. Fixed user slots win.
+// Select in native order, with fixed positions and source dependencies.
+// All unselected candidates follow the page in their original order.
 FirstPageCandidateOrder
 abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
-                           size_t capacity);
+                           size_t capacity,
+                           const FirstPageCandidateQuotas &quotas = {});
 
 // Whether word is an everyday English word of two to four letters.
 bool isCommonShortEnglishWord(std::string_view word);
