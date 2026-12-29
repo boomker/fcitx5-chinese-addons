@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <fcitx/addoninstance.h>
 #include <optional>
+#include <span>
 #include <string>
 #include <fcitx/candidateaction.h>
 #include <fcitx/candidatelist.h>
@@ -15,6 +16,10 @@
 
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportPolicyEnabled,
                              bool(fcitx::InputContext *));
+// Borrowed until the current presentation changes on the engine thread.
+// A present but empty span means every candidate is deferred.
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportState,
+                             std::optional<std::span<const int>>(fcitx::InputContext *, uint64_t &, bool &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportOrder,
                              std::vector<int>(fcitx::InputContext *, bool &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportGeneration,

@@ -4725,20 +4725,33 @@ bool PinyinEngine::candidateViewportPolicyEnabled(InputContext *inputContext) co
     return presentation && !presentation->dirty();
 }
 
-std::vector<int> PinyinEngine::candidateViewportOrder(
-    InputContext *inputContext, bool &fold) const {
+std::optional<std::span<const int>> PinyinEngine::candidateViewportState(
+    InputContext *inputContext, uint64_t &generation, bool &fold) const {
+    generation = 0;
+    if (!inputContext) return std::nullopt;
     const auto *presentation = dynamic_cast<const PinyinCandidatePresentation *>(
         inputContext->inputPanel().candidateList().get());
-    if (!presentation || presentation->dirty()) return {};
+    if (!presentation) return std::nullopt;
+    bool current;
+    generation = presentation->generation(current);
+    if (!current) return std::nullopt;
     fold = presentation->foldSymbols();
     return presentation->viewportOrder();
 }
 
+std::vector<int> PinyinEngine::candidateViewportOrder(
+    InputContext *inputContext, bool &fold) const {
+    uint64_t generation;
+    const auto order = candidateViewportState(inputContext, generation, fold);
+    if (!order) return {};
+    return {order->begin(), order->end()};
+}
+
 uint64_t PinyinEngine::candidateViewportGeneration(InputContext *inputContext) const {
-    if (!inputContext) return 0;
-    const auto *presentation = dynamic_cast<const PinyinCandidatePresentation *>(
-        inputContext->inputPanel().candidateList().get());
-    return presentation ? presentation->generation() : 0;
+    uint64_t generation;
+    bool fold;
+    candidateViewportState(inputContext, generation, fold);
+    return generation;
 }
 
 bool PinyinEngine::setCandidateViewport(

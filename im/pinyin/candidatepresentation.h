@@ -44,7 +44,7 @@ public:
     bool foldSymbols() const { return foldSymbols_; }
     const std::vector<int> &viewportOrder() const { return viewportOrder_; }
     bool modified() const { return dirty_; }
-    uint64_t generation() const;
+    uint64_t generation(bool &current) const;
     void refresh(bool resetPage = true);
     void filterOriginal(const std::function<bool(const CandidateWord &)> &filter = {});
     bool setViewport(int firstPageSize,
@@ -90,11 +90,13 @@ private:
         const CandidateWord *word;
         std::string text;
         std::string comment;
+        const CandidateWord *source;
         std::string sourceText;
         bool placeholder;
+        bool deferred;
         std::vector<std::string> foldedSymbols;
         bool deferredFromFirstPage;
-        bool operator==(const RawWordState &) const = default;
+        bool matches(const CandidateWord &candidate) const;
     };
     RawWordState rawState(const CandidateWord *word) const;
     int pageStart(int page) const;

@@ -40,25 +40,53 @@ PinyinCandidatePresentation::~PinyinCandidatePresentation() = default;
 PinyinCandidatePresentation::RawWordState
 PinyinCandidatePresentation::rawState(const CandidateWord *word) const {
     const auto *symbol = dynamic_cast<const SymbolCandidateWord *>(word);
+    const auto *source = word->sourceCandidate();
     return {word, word->text().toString(), word->comment().toString(),
-            word->sourceCandidate() ? word->sourceCandidate()->text().toString() : std::string{},
-            word->isPlaceHolder(), symbol ? symbol->foldedSymbols()
-                                         : std::vector<std::string>{},
+            source, source ? source->text().toString() : std::string{},
+            word->isPlaceHolder(), word->isDeferredFallback(),
+            symbol ? symbol->foldedSymbols() : std::vector<std::string>{},
             symbol && symbol->isDeferredFromFirstPage()};
 }
 
+namespace {
+bool sameText(const Text &text, std::string_view expected) {
+    const auto size = text.size();
+    for (size_t i = 0; i < size; ++i) {
+        const auto &piece = text.stringAt(i);
+        if (!expected.starts_with(piece)) return false;
+        expected.remove_prefix(piece.size());
+    }
+    return expected.empty();
+}
+} // namespace
+
+bool PinyinCandidatePresentation::RawWordState::matches(
+    const CandidateWord &candidate) const {
+    if (word != &candidate || placeholder != candidate.isPlaceHolder() ||
+        !sameText(candidate.text(), text) || !sameText(candidate.comment(), comment))
+        return false;
+    if (deferred != candidate.isDeferredFallback() || source != candidate.sourceCandidate() ||
+        (source && !sameText(source->text(), sourceText)))
+        return false;
+    const auto *symbol = dynamic_cast<const SymbolCandidateWord *>(&candidate);
+    return symbol ? symbol->foldedSymbols() == foldedSymbols &&
+                        symbol->isDeferredFromFirstPage() == deferredFromFirstPage
+                  : foldedSymbols.empty() && !deferredFromFirstPage;
+}
+
 bool PinyinCandidatePresentation::dirty() const {
-    if (dirty_ || rawState_.size() != static_cast<size_t>(original_->totalSize()))
-        return true;
-    for (int index = 0; index < original_->totalSize(); ++index) {
-        if (rawState_[index] != rawState(&original_->candidateFromAll(index)))
+    const int size = original_->totalSize();
+    if (dirty_ || rawState_.size() != static_cast<size_t>(size)) return true;
+    for (int index = 0; index < size; ++index) {
+        if (!rawState_[index].matches(original_->candidateFromAll(index)))
             return true;
     }
     return false;
 }
 
-uint64_t PinyinCandidatePresentation::generation() const {
-    if (dirty() && !dirtyGenerationSeen_) {
+uint64_t PinyinCandidatePresentation::generation(bool &current) const {
+    current = !dirty();
+    if (!current && !dirtyGenerationSeen_) {
         ++generation_;
         dirtyGenerationSeen_ = true;
     }

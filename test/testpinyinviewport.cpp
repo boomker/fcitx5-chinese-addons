@@ -31,6 +31,13 @@
 using namespace fcitx;
 
 namespace {
+class MutableWord : public DisplayOnlyCandidateWord {
+public:
+    using DisplayOnlyCandidateWord::DisplayOnlyCandidateWord;
+    using CandidateWord::setComment;
+    using CandidateWord::setText;
+};
+
 const CandidateWord *find(InputContext *ic, const std::string &text) {
     const auto list = ic->inputPanel().candidateList();
     for (int index = 0; index < list->toBulk()->totalSize(); ++index) {
@@ -136,6 +143,43 @@ int main() {
             for (const char key : text)
                 frontend->call<ITestFrontend::keyEvent>(uuid, Key(static_cast<KeySym>(key)), false);
         };
+        configure();
+        type("nihao");
+        {
+            auto list = ic->inputPanel().candidateList();
+            auto *items = list->toModifiable();
+            auto candidate = std::make_unique<MutableWord>(Text("测试"));
+            auto *word = candidate.get();
+            items->insert(0, std::move(candidate));
+            InputContextFlushUIEvent flush(UserInterfaceComponent::InputPanel, ic);
+            instance.postEvent(flush);
+            uint64_t generation = 0;
+            bool fold = false;
+            const auto state = [&] {
+                return pinyin->call<IPinyinEngine::candidateViewportState>(ic, generation, fold);
+            };
+            auto order = state();
+            FCITX_ASSERT(order && !order->empty() && fold);
+            const auto initial = generation;
+            FCITX_ASSERT(state()->data() == order->data() && initial == generation);
+            Text split("测");
+            split.append("试");
+            word->setText(std::move(split));
+            FCITX_ASSERT(state() && generation == initial);
+            word->setComment(Text("变化"));
+            FCITX_ASSERT(!state() && generation > initial);
+            const auto changed = generation;
+            FCITX_ASSERT(!state() && changed == generation);
+            instance.postEvent(flush);
+            FCITX_ASSERT(state() && generation > changed);
+            word->setText(Text("替换"));
+            FCITX_ASSERT(!state());
+            instance.postEvent(flush);
+            FCITX_ASSERT(state());
+            items->replace(0, std::make_unique<MutableWord>(Text("替换"), Text("变化")));
+            FCITX_ASSERT(!state());
+        }
+
         // Measuring the first row can replace its provisional default candidate.
         configure();
         type("kaishi");

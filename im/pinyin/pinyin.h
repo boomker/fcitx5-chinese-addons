@@ -622,6 +622,9 @@ public:
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, refreshCandidatePreedit);
     void updateFilter(InputContext *inputContext);
     bool candidateViewportPolicyEnabled(InputContext *inputContext) const;
+    std::optional<std::span<const int>> candidateViewportState(
+        InputContext *inputContext, uint64_t &generation, bool &fold) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateViewportState);
     std::vector<int> candidateViewportOrder(InputContext *inputContext, bool &fold) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateViewportOrder);
     uint64_t candidateViewportGeneration(InputContext *inputContext) const;
