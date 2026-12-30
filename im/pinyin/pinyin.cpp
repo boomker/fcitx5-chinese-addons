@@ -5914,6 +5914,14 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                                     [&](const auto &reg) {
                                         return std::regex_search(text, reg);
                                     })) {
+                // QuickPhraseState caps its buffer at 30 Unicode characters.
+                // Its void setter rejects the entire string on overflow, so
+                // consume the trigger without discarding the composition.
+                constexpr size_t quickPhraseCapacity = 30;
+                if (utf8::lengthValidated(text) > quickPhraseCapacity) {
+                    event.filterAndAccept();
+                    return;
+                }
                 // QuickPhrase compares the visible buffer on backspace, while
                 // the decoder must resume with the original group/swipe bytes.
                 const auto saved = raw;

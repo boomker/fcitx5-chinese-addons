@@ -1154,6 +1154,15 @@ void testGroupedShuangpinQuickPhraseTempMode(Instance *instance) {
         sendGroupedInput(frontend, ic, "n");
         frontend->call<ITestFrontend::pushCommitExpectation>("x");
         frontend->call<ITestFrontend::keyEvent>(uuid, Key("Return"), false);
+
+        // The ordinary shortcut still stops at 30 characters.
+        FCITX_ASSERT(frontend->call<ITestFrontend::sendKeyEvent>(
+            uuid, Key("Control+semicolon"), false));
+        for (int i = 0; i < 31; ++i) {
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("x"), false);
+        }
+        frontend->call<ITestFrontend::pushCommitExpectation>(std::string(30, 'x'));
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("Return"), false);
     });
 }
 
@@ -1457,6 +1466,73 @@ void testGroupedShuangpinExactQuickPhrase(Instance *instance) {
                      std::string::npos);
         frontend->call<ITestFrontend::pushCommitExpectation>("hp@");
         frontend->call<ITestFrontend::keyEvent>(uuid, Key("Return"), false);
+
+        // A trigger is part of QuickPhrase's 30-character buffer. Exercise
+        // both real compact swipes and the ordinary keyboard, including the
+        // original decoder bytes needed after backspace.
+        const std::string code = "abcdefghijabcdefghijabcdefghi";
+        const auto press = [&](KeySym sym) {
+            const Key key(sym, KeyState::Virtual);
+            FCITX_ASSERT(frontend->call<ITestFrontend::sendKeyEvent>(
+                uuid, key, false));
+            frontend->call<ITestFrontend::keyEvent>(uuid, key, true);
+        };
+        const auto checkCapacity = [&](bool compact, KeySym trigger) {
+            ic->reset();
+            if (compact) {
+                sendExactInput(frontend, ic, code);
+            } else {
+                sendGroupedProtocol(frontend, ic, 0x0200e100);
+                for (char c : code) {
+                    press(static_cast<KeySym>(c));
+                }
+            }
+            const auto original = state->context_.userInput();
+            FCITX_ASSERT(original.size() == 29 &&
+                         (original != code) == compact);
+            const auto text = code + Key::keySymToUTF8(trigger);
+            press(trigger);
+            FCITX_ASSERT(state->context_.empty());
+            FCITX_ASSERT(ic->inputPanel().preedit().toString() == text);
+            press(FcitxKey_x);
+            FCITX_ASSERT(ic->inputPanel().preedit().toString() == text);
+            press(FcitxKey_BackSpace);
+            FCITX_ASSERT(state->groupedInput_ == compact);
+            FCITX_ASSERT(state->context_.userInput() == original);
+            if (compact) {
+                sendExactInput(frontend, ic, "j");
+            } else {
+                press(FcitxKey_j);
+            }
+            const auto raw = state->context_.userInput();
+            FCITX_ASSERT(raw.size() == 30);
+            const auto preedit = ic->inputPanel().preedit().toString();
+            FCITX_ASSERT(!preedit.empty());
+            press(trigger);
+            FCITX_ASSERT(state->context_.userInput() == raw)
+                << "compact=" << compact
+                << " trigger=" << Key::keySymToUTF8(trigger);
+            FCITX_ASSERT(ic->inputPanel().preedit().toString() == preedit);
+            press(FcitxKey_BackSpace);
+            FCITX_ASSERT(state->context_.userInput() == original);
+            press(trigger);
+            frontend->call<ITestFrontend::pushCommitExpectation>(text);
+            press(FcitxKey_Return);
+            FCITX_ASSERT(ic->inputPanel().empty());
+        };
+        for (bool compact : {false, true}) {
+            checkCapacity(compact, FcitxKey_at);
+            checkCapacity(compact, FcitxKey_slash);
+        }
+        // A multi-byte trigger takes one slot, just like an ASCII key.
+        auto *engine = instance->inputMethodEngine(ic);
+        const auto *entry = instance->inputMethodEntry(ic);
+        RawConfig saved, config;
+        engine->getConfigForInputMethod(*entry)->save(saved);
+        config.setValueByPath("QuickPhraseTriggerRegex/0", "＠$");
+        engine->setConfigForInputMethod(*entry, config);
+        checkCapacity(true, Key::keySymFromUnicode(U'＠'));
+        engine->setConfigForInputMethod(*entry, saved);
     });
 }
 
