@@ -1846,6 +1846,23 @@ void PinyinEngine::updatePreedit(InputContext *inputContext) const {
     inputPanel.setPreedit(preedit);
 }
 
+std::string PinyinEngine::compactKeyGroup(InputContext *ic, uint32_t sym) const {
+    if (sym >= GroupedKeyBase && sym < GroupedKeyBase + GroupedKeys.size()) {
+        return std::string(GroupedKeys[sym - GroupedKeyBase]);
+    }
+    if (!ic || sym < GroupedRepresentativeBase ||
+        sym >= GroupedRepresentativeBase + GroupedAlphabetSize) {
+        return {};
+    }
+    const auto index = sym - GroupedRepresentativeBase;
+    const char representative = index == 26 ? ';' : char('a' + index);
+    const auto &groups = ic->propertyFor(&factory_)->configuredGroupedKeys_;
+    const auto found = std::ranges::find_if(groups, [representative](const auto &group) {
+        return group.front() == representative;
+    });
+    return found == groups.end() ? std::string{} : *found;
+}
+
 std::vector<CandidateAction>
 PinyinEngine::preeditSyllableActions(InputContext *inputContext) const {
     if (!inputContext) {

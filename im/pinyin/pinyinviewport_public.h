@@ -14,6 +14,8 @@
 #include <fcitx/inputcontext.h>
 #include <vector>
 
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, compactKeyGroup,
+                             std::string(fcitx::InputContext *, uint32_t));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportPolicyEnabled,
                              bool(fcitx::InputContext *));
 // Borrowed until the current presentation changes on the engine thread.

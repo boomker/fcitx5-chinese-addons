@@ -612,6 +612,8 @@ public:
     std::vector<CandidateAction>
     preeditSyllableActions(InputContext *inputContext) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, preeditSyllableActions);
+    std::string compactKeyGroup(InputContext *ic, uint32_t sym) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, compactKeyGroup);
     bool filterAndroidCandidates(
         InputContext *inputContext,
         const std::function<bool(const CandidateWord &)> &visible) const;
