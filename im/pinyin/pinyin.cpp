@@ -212,7 +212,50 @@ std::string groupedExactText(std::string_view input) {
     return result;
 }
 
-#if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
+// CustomPhraseDict accepts only letters in keys. Keep separators, exact
+// swipe aliases, and group representatives distinct even after a reload.
+std::string pinKey(std::string_view data, std::string_view prefix = {}) {
+    std::string key;
+    key.reserve(prefix.size() + 2 * data.size());
+    key.append(prefix);
+    for (const unsigned char byte : data) {
+        key.push_back('a' + (byte >> 4));
+        key.push_back('a' + (byte & 15));
+    }
+    return key;
+}
+
+std::string candidatePinKey(PinyinState &state, std::string_view code) {
+    if (state.groupedInput_) {
+        return pinKey(code, state.groupedPinPrefix_);
+    }
+    const auto profile = state.context_.useShuangpin()
+                             ? state.context_.shuangpinProfile()
+                             : nullptr;
+    if (state.pinPrefix_.empty() || state.pinProfile_ != profile) {
+        // Built-in profiles can have empty names. Cache the mapping fingerprint
+        // across keystrokes, and keep independently named schemes distinct.
+        const auto scope = profile ? shuangpinSelectionScope(*profile, state.scheme_)
+                                   : state.scheme_;
+        state.pinPrefix_ = pinKey(scope + ':');
+        state.pinProfile_ = profile;
+    }
+    return pinKey(code, state.pinPrefix_);
+}
+
+bool hiddenCustomPhrase(const std::vector<CustomPhrase> *pins,
+                        std::string_view value) {
+    return pins && std::ranges::any_of(*pins, [value](const auto &pin) {
+        const std::string_view record = pin.value();
+        return pin.order() < 0 && record.starts_with('@') &&
+               record.substr(1) == value;
+    });
+}
+
+constexpr auto GroupedPinFile = "pinyin/compact-pins";
+constexpr auto CandidatePinFile = "pinyin/candidate-pins";
+constexpr auto CustomPhraseFile = "pinyin/customphrase";
+
 std::optional<std::string>
 exactGroupedCode(std::string_view input,
                  const std::vector<std::string> &groups) {
@@ -235,7 +278,6 @@ exactGroupedCode(std::string_view input,
     }
     return result;
 }
-#endif
 
 std::vector<std::string>
 groupedEnglishLetters(std::string_view input,
@@ -1808,6 +1850,13 @@ void PinyinEngine::setGroupedInput(InputContext *inputContext, bool grouped,
         state->groupedProfile_ = std::make_shared<libime::ShuangpinProfile>(
             *source, expandedMapping);
         state->groupedSourceProfile_ = source;
+        auto scope = shuangpinSelectionScope(*source, state->scheme_);
+        for (const auto &group : state->groupedKeys_) {
+            scope += ':';
+            scope += group;
+        }
+        scope += ':';
+        state->groupedPinPrefix_ = pinKey(scope);
         state->groupedPreeditCodes_.clear();
         for (const auto &[code, syllables] : source->table()) {
             std::string mapped;
@@ -2649,6 +2698,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             context.cursor() == context.size() &&
             context.selectedLength() == 0 &&
             !context.hasSelectedSyllable(0, context.size());
+        const auto compactCode =
+            state->groupedInput_ && exactComposition
+                ? exactGroupedCode(context.userInput(), state->groupedKeys_)
+                : std::nullopt;
         std::vector<std::string> codeCandidates;
         std::unordered_set<std::string> codeCandidateSet;
 #if defined(__ANDROID__) && defined(FCITX_HAS_LUA)
@@ -2656,16 +2709,15 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         // the entry point and would log an error if we called it there.
         // Keep the exact whole buffer: neither decoded text, the cursor view,
         // nor a compact layout's projected keys identify a shortcut.
-        std::optional<std::string> exactCode;
-        if (state->compactLayout_ && state->groupedInput_ &&
+        const std::string *exactCode = nullptr;
+        if (state->compactLayout_ && compactCode &&
             state->literalInput_.empty() && !state->englishInput_ &&
             exactComposition && !context.userInput().empty()) {
-            exactCode = exactGroupedCode(context.userInput(),
-                                         state->groupedKeys_);
+            exactCode = &*compactCode;
         } else if (!state->groupedInput_ && !state->compactLayout_ &&
                    state->literalInput_.empty() && !state->englishInput_ &&
                    exactComposition) {
-            exactCode = context.userInput();
+            exactCode = &context.userInput();
         }
         if (exactCode && imeapi()) {
             for (auto &word : luaCandidateTrigger(inputContext, *exactCode,
@@ -2773,35 +2825,49 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                            std::unique_ptr<PinyinAbstractCandidateWord>>
             customCandidateMap;
         /// Create custom phrase candidate {{{
-        do {
-            if (state->groupedInput_) {
-                break;
+        const auto &store = state->groupedInput_ ? groupedPins_ : candidatePins_;
+        const auto *pins = store ? store->lookup(candidatePinKey(*state, pyBeforeCursor))
+                                 : nullptr;
+        const auto addPhrase = [&](const std::string &text, int order,
+                                   std::string record) {
+            if (text.empty() || customCandidateMap.contains(text)) {
+                return;
             }
-            const auto *results = customPhrase_.lookup(pyBeforeCursor);
-            if (!results) {
-                break;
-            }
-            for (const auto &result : *results) {
-                if (result.order() <= 0) {
+            customCandidateMap.emplace(
+                text, std::make_unique<CustomPhraseCandidateWord>(
+                          this, pyBeforeCursor.size(),
+                          CandidateOrder{order - 1, customCandidateMap.size()},
+                          text, std::move(record)));
+        };
+        const auto *phrases = state->groupedInput_
+                                  ? nullptr
+                                  : customPhrase_.lookup(pyBeforeCursor);
+        if (phrases) {
+            // '@' refers to a live, enabled source entry. Negative records
+            // hide only this raw value, before any dynamic evaluation.
+            for (const auto &result : *phrases) {
+                if (result.order() <= 0 ||
+                    hiddenCustomPhrase(pins, result.value())) {
                     continue;
                 }
-                auto phrase =
-                    result.evaluate([this, inputContext](std::string_view key) {
+                const auto phrase = result.evaluate(
+                    [this, inputContext](std::string_view key) {
                         return evaluateCustomPhrase(inputContext, key);
                     });
-                if (customCandidateMap.contains(phrase)) {
-                    continue;
-                }
-                std::string customPhrase =
-                    result.isDynamic() ? result.value() : phrase;
-                customCandidateMap.emplace(
-                    phrase, std::make_unique<CustomPhraseCandidateWord>(
-                                this, pyBeforeCursor.size(),
-                                CandidateOrder{result.order() - 1,
-                                               customCandidateMap.size()},
-                                phrase, std::move(customPhrase)));
+                addPhrase(phrase, result.order(), "@" + result.value());
             }
-        } while (false);
+        }
+        // Keep the raw source above when a later import matches a literal.
+        // A leading ':' records a literal. Other compact pins need a live
+        // reading below. Never override a confirmed compact syllable.
+        if (pins && (!state->groupedInput_ ||
+                     !context.hasSelectedSyllable(selectedLength, context.size()))) {
+            for (const auto &pin : *pins) {
+                if (pin.order() > 0 && pin.value().starts_with(':')) {
+                    addPhrase(pin.value().substr(1), pin.order(), pin.value());
+                }
+            }
+        }
         /// }}}
 
         /// Create cloud candidate. {{{
@@ -2931,13 +2997,16 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         /// }}}
 
         /// Create stroke candidate {{{
-        if (!state->groupedInput_ && *config_.strokeCandidateEnabled &&
-            pinyinhelper() && context.selectedLength() == 0 && fullResult &&
-            isStroke(context.userInput())) {
-            int limit = (context.userInput().size() + 4) / 5;
+        const auto &strokeCode =
+            compactCode ? *compactCode : context.userInput();
+        if ((!state->groupedInput_ || compactCode) &&
+            *config_.strokeCandidateEnabled && pinyinhelper() &&
+            context.selectedLength() == 0 && fullResult &&
+            isStroke(strokeCode)) {
+            int limit = (strokeCode.size() + 4) / 5;
             limit = std::min(limit, 3);
             auto results = pinyinhelper()->call<IPinyinHelper::lookupStroke>(
-                context.userInput(), limit);
+                strokeCode, limit);
 
             int strokeCandsPos =
                 *config_.pageSize - static_cast<int>(results.size());
@@ -2945,6 +3014,12 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                 strokeCandsPos = *config_.pageSize - 1;
             }
             for (auto &result : results) {
+                // A stroke match must not move an existing compact character
+                // ahead of its normal decoder slot or change its reading.
+                if (state->groupedInput_ &&
+                    context.candidatesToCursorSet().contains(result.first)) {
+                    continue;
+                }
                 customCandidateMap.try_emplace(
                     result.first,
                     std::make_unique<StrokeCandidateWord>(
@@ -3104,7 +3179,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             if (iter != customCandidateMap.end()) {
                 if (dynamic_cast<CustomPhraseCandidateWord *>(
                         iter->second.get())) {
-                    pinyinCandidate->setCustomPhrase();
+                    pinyinCandidate->setCustomPhrase(iter->second->pinRecord());
                 }
                 iter->second = std::move(pinyinCandidate);
             } else if (slot < candidates.size()) {
@@ -3231,6 +3306,55 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             return completion && !takeCompletionSlot(remainingChineseCompletions);
         });
 
+        // Work on the filtered, deduplicated list. A pin must not manufacture
+        // a missing reading, change the consumed input, or duplicate a single.
+        std::unordered_set<std::string> pinnedLiterals;
+        if (pins) {
+            auto next = candidates.begin();
+            for (const auto &pin : *pins) {
+                if (pin.order() <= 0)
+                    continue;
+                const std::string_view record = pin.value();
+                const auto separator = record.find(':');
+                const bool reference = record.starts_with('@');
+                if (!reference && separator == std::string_view::npos)
+                    continue;
+                const auto found =
+                    std::find_if(next, candidates.end(), [&](const auto &item) {
+                        if (item->selectLength() != pyBeforeCursor.size())
+                            return false;
+                        if (reference)
+                            return item->pinRecord() == record;
+                        if (separator == 0)
+                            return item->isCustomPhrase() &&
+                                   item->text().toString() == record.substr(1);
+                        auto *py =
+                            dynamic_cast<PinyinCandidateWord *>(item.get());
+                        return py && item->text().toString() == record.substr(separator + 1) &&
+                               context.candidateFullPinyin(
+                                   pinyinCandidates[py->candidateIndex()]) ==
+                                   record.substr(0, separator);
+                    });
+                if (found == candidates.end())
+                    continue;
+                if (auto *py =
+                        dynamic_cast<PinyinCandidateWord *>(found->get())) {
+                    // Preserve the raw source when an independent pin and an
+                    // imported phrase now refer to the same decoder word.
+                    if (!py->isCustomPhrase()) {
+                        py->setCustomPhrase(record);
+                    }
+                    py->deferFromFirstPage(false);
+                } else {
+                    pinnedLiterals.insert((*found)->text().toString());
+                }
+                (*found)->setSortOrder(
+                    {static_cast<size_t>(next - candidates.begin()), 0});
+                std::rotate(next, found, std::next(found));
+                ++next;
+            }
+        }
+
         // Candidates that are generated from another candidate.
         struct CandidateExtras {
             std::vector<std::string> lua;
@@ -3276,6 +3400,18 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
 
                 if (!extras.symbols || extras.symbols->empty()) {
                     return;
+                }
+                std::vector<std::string> filtered;
+                const auto pinnedSymbol = [&](const auto &symbol) {
+                    return pinnedLiterals.contains(symbol);
+                };
+                if (!pinnedLiterals.empty() &&
+                    std::ranges::any_of(*extras.symbols, pinnedSymbol)) {
+                    filtered = *extras.symbols;
+                    std::erase_if(filtered, pinnedSymbol);
+                    if (filtered.empty())
+                        return;
+                    extras.symbols = &filtered;
                 }
                 const auto &symbols = *extras.symbols;
                 std::string encodedPinyin;
@@ -3959,21 +4095,36 @@ void PinyinEngine::loadExtraDict() {
 }
 
 void PinyinEngine::loadCustomPhrase() {
-    const auto &standardPath = StandardPaths::global();
-    auto file =
-        standardPath.open(StandardPathsType::PkgData, "pinyin/customphrase");
-    if (!file.isValid()) {
+    const auto &paths = StandardPaths::global();
+    const auto load = [](auto &file, CustomPhraseDict &dict) {
+        try {
+            IFDStreamBuf buffer(file.fd());
+            std::istream in(&buffer);
+            dict.load(in, true);
+        } catch (const std::exception &e) {
+            PINYIN_ERROR() << e.what();
+        }
+    };
+    auto file = paths.open(StandardPathsType::PkgData, CustomPhraseFile);
+    if (file.isValid()) {
+        load(file, customPhrase_);
+    } else {
         customPhrase_.clear();
-        return;
     }
-
-    try {
-        IFDStreamBuf buffer(file.fd());
-        std::istream in(&buffer);
-        customPhrase_.load(in, true);
-    } catch (const std::exception &e) {
-        PINYIN_ERROR() << e.what();
-    }
+    const auto loadPins = [&](const char *path, auto &store, bool dirty) {
+        // Do not discard a pending menu change during a settings reload.
+        if (dirty)
+            return;
+        auto pins = paths.open(StandardPathsType::PkgData, path,
+                               StandardPathsMode::User);
+        if (pins.isValid()) {
+            load(pins, store.emplace());
+        } else {
+            store.reset();
+        }
+    };
+    loadPins(GroupedPinFile, groupedPins_, groupedPinsDirty_);
+    loadPins(CandidatePinFile, candidatePins_, candidatePinsDirty_);
 }
 
 void PinyinEngine::populateConfig() {
@@ -4392,6 +4543,10 @@ void PinyinEngine::activate(const fcitx::InputMethodEntry &entry,
     }
     applyPredictionActionState(inputContext);
     auto *state = inputContext->propertyFor(&factory_);
+    if (state->scheme_ != entry.uniqueName()) {
+        state->groupedSourceProfile_.reset();
+        state->pinPrefix_.clear();
+    }
     state->scheme_ = entry.uniqueName();
     state->context_.setUseShuangpin(isShuangpinEntry(entry));
     state->context_.setShuangpinProfile(nullptr);
@@ -4900,60 +5055,102 @@ void PinyinEngine::forgetCandidate(InputContext *inputContext, size_t index) {
     updateUI(inputContext);
 }
 
-void PinyinEngine::saveCustomPhrase() {
-    instance_->eventDispatcher().scheduleWithContext(watch(), [this]() {
-        StandardPaths::global().safeSave(
-            StandardPathsType::PkgData, "pinyin/customphrase", [this](int fd) {
+void PinyinEngine::savePins(bool grouped) {
+    auto &dirty = grouped ? groupedPinsDirty_ : candidatePinsDirty_;
+    const auto &pins = grouped ? groupedPins_ : candidatePins_;
+    if (!dirty || !pins)
+        return;
+    if (StandardPaths::global().safeSave(
+            StandardPathsType::PkgData, grouped ? GroupedPinFile : CandidatePinFile,
+            [&pins](int fd) {
                 OFDStreamBuf buffer(fd);
                 std::ostream out(&buffer);
                 try {
-                    customPhrase_.save(out);
-                    return static_cast<bool>(out);
+                    pins->save(out);
+                    return static_cast<bool>(out.flush());
                 } catch (const std::exception &e) {
-                    PINYIN_ERROR()
-                        << "Failed to save custom phrase: " << e.what();
+                    PINYIN_ERROR() << "Failed to save candidate pins: " << e.what();
                     return false;
                 }
-            });
-    });
+            })) {
+        dirty = false;
+    }
 }
 
-void PinyinEngine::pinCustomPhrase(InputContext *inputContext,
-                                   const std::string &customPhrase) {
-    auto *state = inputContext->propertyFor(&factory_);
-    if (state->groupedInput_) {
+void PinyinEngine::updateCustomPhrase(InputContext *inputContext,
+                                      const CandidateWord &candidate,
+                                      bool remove) {
+    const auto *insertable =
+        dynamic_cast<const InsertableAsCustomPhraseInterface *>(&candidate);
+    if (!insertable)
         return;
-    }
-    auto &context = state->context_;
-    // Precompute some values.
-    const auto selectedLength = context.selectedLength();
-    const auto pyLength = context.cursor() > selectedLength
-                              ? context.cursor() - selectedLength
-                              : std::string::npos;
-    const auto py = context.userInput().substr(selectedLength, pyLength);
-    customPhrase_.pinPhrase(py, customPhrase);
-
-    updateUI(inputContext);
-    saveCustomPhrase();
-}
-
-void PinyinEngine::deleteCustomPhrase(InputContext *inputContext,
-                                      const std::string &customPhrase) {
-    auto *state = inputContext->propertyFor(&factory_);
-    if (state->groupedInput_) {
+    auto phrase = insertable->customPhraseString();
+    if (phrase.empty())
         return;
+    auto *state = inputContext->propertyFor(&factory_);
+    const auto &context = state->context_;
+    const auto start = context.selectedLength();
+    const auto end =
+        context.cursor() > start ? context.cursor() : context.size();
+    if (end <= start)
+        return;
+    const auto code = std::string_view(context.userInput()).substr(start, end - start);
+    const auto key = candidatePinKey(*state, code);
+    const bool grouped = state->groupedInput_;
+    auto &store = grouped ? groupedPins_ : candidatePins_;
+    if (!store)
+        store.emplace();
+    const auto *word = dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
+    std::string record = word ? std::string(word->pinRecord()) : std::string();
+    if (record.empty()) {
+        if (const auto *py = dynamic_cast<const PinyinCandidateWord *>(&candidate)) {
+            record = context.candidateFullPinyin(
+                context.candidatesToCursor()[py->candidateIndex()]);
+        }
+        record += ':' + phrase;
+        // Only evaluate hidden dynamic entries on an explicit re-pin. Keep
+        // the original source so settings can still disable or edit it.
+        const auto *results = grouped || remove ? nullptr : customPhrase_.lookup(code);
+        if (results) {
+            const auto *pins = store->lookup(key);
+            for (const auto &result : *results) {
+                if (result.order() <= 0 ||
+                    !hiddenCustomPhrase(pins, result.value())) {
+                    continue;
+                }
+                if (result.evaluate([this, inputContext](std::string_view name) {
+                        return evaluateCustomPhrase(inputContext, name);
+                    }) == phrase) {
+                    record = "@" + result.value();
+                    break;
+                }
+            }
+        }
     }
-    auto &context = state->context_;
-    // Precompute some values.
-    const auto selectedLength = context.selectedLength();
-    const auto pyLength = context.cursor() > selectedLength
-                              ? context.cursor() - selectedLength
-                              : std::string::npos;
-    const auto py = context.userInput().substr(selectedLength, pyLength);
-    customPhrase_.removePhrase(py, customPhrase);
-
+    if (!grouped && record.starts_with('@')) {
+        // A source imported after a pin can share the displayed candidate.
+        // Remove just its literal and matching reading before applying the
+        // source action. Never evaluate a live template a second time here.
+        const auto text = candidate.text().toString();
+        store->removePhrase(key, ':' + text);
+        if (const auto *py = dynamic_cast<const PinyinCandidateWord *>(&candidate)) {
+            const auto reading = context.candidateFullPinyin(
+                context.candidatesToCursor()[py->candidateIndex()]);
+            store->removePhrase(key, reading + ':' + text);
+        }
+    }
+    if (remove) {
+        store->removePhrase(key, record);
+        if (!grouped && record.starts_with('@')) {
+            store->addPhrase(key, record, -1);
+        }
+    } else {
+        store->pinPhrase(key, record);
+    }
+    (grouped ? groupedPinsDirty_ : candidatePinsDirty_) = true;
     updateUI(inputContext);
-    saveCustomPhrase();
+    instance_->eventDispatcher().scheduleWithContext(
+        watch(), [this, grouped]() { savePins(grouped); });
 }
 
 bool PinyinEngine::handleStrokeFilter(
@@ -5698,28 +5895,47 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                 shuangpinProfile->validInitial().contains(chr));
     };
 
-    if (!state->groupedInput_ && state->literalInput_.empty() &&
-        !event.key().hasModifier() && quickphrase() &&
-        !quickphraseTriggerRegex_.empty() && !keyStr.get().empty() &&
-        state->context_.selectedLength() == 0 &&
+    if (state->literalInput_.empty() && !event.key().hasModifier() &&
+        quickphrase() && !quickphraseTriggerRegex_.empty() &&
+        !keyStr.get().empty() && state->context_.selectedLength() == 0 &&
         state->context_.cursor() == state->context_.size()) {
-        std::string text =
-            stringutils::concat(state->context_.userInput(), keyStr.get());
-        for (const auto &reg : quickphraseTriggerRegex_) {
-            if (std::regex_search(text, reg,
-                                  std::regex_constants::match_default)) {
-                // Keep the current state before reset.
-                const std::string origin = state->context_.userInput();
+        // Group and swipe events return above. Only a normal trigger key
+        // should test a complete, unambiguous compact buffer against regexes.
+        const auto &raw = state->context_.userInput();
+        std::optional<std::string> compact;
+        if (state->groupedInput_ && !raw.empty() &&
+            !state->context_.hasSelectedSyllable(0, raw.size())) {
+            compact = exactGroupedCode(raw, state->groupedKeys_);
+        }
+        if (!state->groupedInput_ || compact) {
+            const auto &origin = compact ? *compact : raw;
+            const auto text = stringutils::concat(origin, keyStr.get());
+            if (std::ranges::any_of(quickphraseTriggerRegex_,
+                                    [&](const auto &reg) {
+                                        return std::regex_search(text, reg);
+                                    })) {
+                // QuickPhrase compares the visible buffer on backspace, while
+                // the decoder must resume with the original group/swipe bytes.
+                const auto saved = raw;
+                const auto profile = compact ? state->groupedProfile_ : nullptr;
                 doReset(inputContext);
                 quickphrase()->call<IQuickPhrase::trigger>(inputContext, "", "",
                                                            "", "", Key());
                 quickphrase()->call<IQuickPhrase::setBufferWithRestoreCallback>(
-                    inputContext, text, origin,
-                    [this](InputContext *ic, const std::string &origin) {
+                    inputContext, text, compact ? *compact : saved,
+                    [this, saved, profile](InputContext *ic,
+                                           const std::string &) {
                         if (this->instance()->inputMethodEngine(ic) == this) {
                             auto *state = ic->propertyFor(&factory_);
+                            // Never feed compact protocol bytes to a new
+                            // layout.
+                            if (profile &&
+                                (!state->groupedInput_ ||
+                                 state->groupedProfile_ != profile)) {
+                                return;
+                            }
                             doReset(ic);
-                            state->context_.type(origin);
+                            state->context_.type(saved);
                             updateUI(ic);
                         }
                     });
@@ -6042,6 +6258,9 @@ void PinyinEngine::doReset(InputContext *inputContext) const {
 }
 
 void PinyinEngine::save() {
+    // Shutdown can precede the deferred save queued by the last action.
+    savePins(true);
+    savePins(false);
     safeSaveAsIni(globalConfig_, "conf/pinyin.conf");
     RawConfig placements;
     for (const auto &[scope, placement] : shuangpinPlacements_) {

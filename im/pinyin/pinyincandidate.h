@@ -81,6 +81,8 @@ public:
     size_t selectLength() const { return selectLength_; }
     virtual bool isPinyinCandidate() const { return false; }
     virtual bool isCustomPhrase() const { return false; }
+    // The original record survives evaluation and merging with a decoder word.
+    virtual std::string_view pinRecord() const { return {}; }
     virtual bool isShuangpinCorrection() const { return false; }
     bool isPreferredFallback() const { return preferredFallback_; }
     void setPreferredFallback(bool preferred) { preferredFallback_ = preferred; }
@@ -116,19 +118,20 @@ class CustomPhraseCandidateWord : public PinyinAbstractCandidateWord,
 public:
     CustomPhraseCandidateWord(PinyinEngine *engine, size_t selectLength,
                               CandidateOrder order, std::string value,
-                              std::string customPhraseString);
+                              std::string pinRecord);
 
     void select(InputContext *inputContext) const override;
 
     std::string customPhraseString() const override {
-        return customPhraseString_;
+        return pinRecord_.substr(1);
     }
+    std::string_view pinRecord() const override { return pinRecord_; }
 
     bool isCustomPhrase() const override { return true; }
 
 private:
     PinyinEngine *engine_;
-    std::string customPhraseString_;
+    std::string pinRecord_;
 };
 
 class PinyinPunctuationCandidateWord : public CandidateWord {
@@ -253,8 +256,13 @@ public:
     int candidateIndex() const override { return idx_; }
     bool isPinyinCandidate() const override { return true; }
 
-    bool isCustomPhrase() const override { return isCustomPhrase_; }
-    void setCustomPhrase() { isCustomPhrase_ = true; }
+    bool isCustomPhrase() const override { return pinRecord_ != nullptr; }
+    void setCustomPhrase(std::string_view record) {
+        pinRecord_ = std::make_unique<std::string>(record);
+    }
+    std::string_view pinRecord() const override {
+        return pinRecord_ ? std::string_view(*pinRecord_) : std::string_view{};
+    }
 
     void setAbbreviationHint(bool abbreviation, bool best) {
         setAbbreviation(abbreviation, best);
@@ -268,7 +276,7 @@ private:
     PinyinEngine *engine_;
     InputContext *inputContext_;
     size_t idx_;
-    bool isCustomPhrase_ = false;
+    std::unique_ptr<std::string> pinRecord_;
     bool rareCompletion_ = false;
 };
 
@@ -326,14 +334,7 @@ private:
         return pinyin && pinyin->isShuangpinCorrection();
     }
 
-    static bool canBeInsertedAsCustomPhrase(const CandidateWord &candidate) {
-        if (const auto *insertable =
-                dynamic_cast<const InsertableAsCustomPhraseInterface *>(
-                    &candidate)) {
-            return !insertable->customPhraseString().empty();
-        }
-        return false;
-    }
+    bool canBeInsertedAsCustomPhrase(const CandidateWord &candidate) const;
 
     static bool isCustomPhrase(const CandidateWord &candidate) {
         if (const auto *pinyinCandidate =

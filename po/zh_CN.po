@@ -833,7 +833,7 @@ msgstr "模糊拼音"
 
 #: im/pinyin/pinyincandidate.cpp:378
 msgid "Forget candidate"
-msgstr "忘记候选词"
+msgstr "忘记该候选"
 
 #: im/pinyin/pinyincandidate.cpp:389
 msgid "Pin to top as custom phrase"

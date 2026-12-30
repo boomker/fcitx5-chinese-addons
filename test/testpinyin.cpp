@@ -7,6 +7,7 @@
 #include "../im/pinyin/pinyin.h"
 #include "../im/pinyin/rarepinyinreadings.h"
 #include "../im/pinyin/standardhanzi.h"
+#include "../modules/pinyinhelper/pinyinhelper_public.h"
 #include "testdir.h"
 #include "testfrontend_public.h"
 #include <algorithm>
@@ -1156,34 +1157,6 @@ void testGroupedShuangpinQuickPhraseTempMode(Instance *instance) {
     });
 }
 
-void testGroupedShuangpinCustomPhraseBoundary(Instance *instance) {
-    instance->eventDispatcher().schedule([instance]() {
-        auto *frontend = instance->addonManager().addon("testfrontend");
-        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
-            "grouped-customphrase-boundary");
-        auto *ic = instance->inputContextManager().findByUUID(uuid);
-        configureGroupedShuangpin(instance, ic, "Xiaohe");
-        sendGroupedInput(frontend, ic, "ni");
-        const auto *candidates = ic->inputPanel().candidateList().get();
-        const auto &candidate = candidates->toBulk()->candidateFromAll(
-            findCandidateOrDie(ic, "你"));
-        auto *actionable = candidates->toActionable();
-        FCITX_ASSERT(actionable);
-        const auto actions = actionable->candidateActions(candidate);
-        FCITX_ASSERT(std::ranges::none_of(actions, [](const auto &action) {
-            return action.id() == 1 || action.id() == 2;
-        }));
-        actionable->triggerAction(candidate, 1);
-        ic->reset();
-        frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
-        frontend->call<ITestFrontend::keyEvent>(uuid, Key("i"), false);
-        // QWERTY correction may legitimately suggest "你" for "bi". A
-        // polluted custom phrase would instead pin it as the first candidate.
-        FCITX_ASSERT(findCandidate(ic, "你") != 0);
-        ic->reset();
-    });
-}
-
 void testGroupedShuangpinModeControl(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
         auto *frontend = instance->addonManager().addon("testfrontend");
@@ -1406,6 +1379,274 @@ void sendCustomGroupedInput(AddonInstance *frontend, InputContext *ic,
 const std::vector<std::string> CustomRegroupedKeys = {
     "e",  "wq", "rt", "y",  "u", "io", "p", "a",  "sd",
     "fg", "h",  "jk", "l;", "z", "xc", "v", "bn", "m"};
+
+void sendExactInput(AddonInstance *frontend, InputContext *ic,
+                    std::string_view input) {
+    sendGroupedProtocol(frontend, ic, 0x0200e101);
+    for (char c : input) {
+        sendGroupedProtocol(frontend, ic, 0x0200e500 + c - 'a');
+    }
+}
+
+bool candidateAction(InputContext *ic, std::string_view word, int id,
+                     bool trigger = false) {
+    const auto list = ic->inputPanel().candidateList();
+    const auto &candidate =
+        list->toBulk()->candidateFromAll(findCandidateOrDie(ic, word));
+    auto *actionable = list->toActionable();
+    FCITX_ASSERT(actionable);
+    const auto actions = actionable->candidateActions(candidate);
+    const bool found = std::ranges::any_of(
+        actions, [id](const auto &a) { return a.id() == id; });
+    if (trigger) {
+        FCITX_ASSERT(found) << word << " missing action " << id;
+        actionable->triggerAction(candidate, id);
+    }
+    return found;
+}
+
+std::string candidateActionIcon(InputContext *ic, std::string_view word,
+                                int id) {
+    const auto list = ic->inputPanel().candidateList();
+    const auto &candidate =
+        list->toBulk()->candidateFromAll(findCandidateOrDie(ic, word));
+    auto *actionable = list->toActionable();
+    FCITX_ASSERT(actionable);
+    for (const auto &action : actionable->candidateActions(candidate)) {
+        if (action.id() == id) {
+            return action.icon();
+        }
+    }
+    return {};
+}
+
+void testGroupedShuangpinExactQuickPhrase(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "grouped-exact-quickphrase");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Sensitive);
+        ic->focusIn();
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        auto *state = ic->propertyAs<PinyinState>("pinyinState");
+        sendExactInput(frontend, ic, "www");
+        const auto originalCode = state->context_.userInput();
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("period"), false);
+        FCITX_ASSERT(state->context_.empty());
+        FCITX_ASSERT(ic->inputPanel().preedit().toString().find("www.") !=
+                         std::string::npos ||
+                     ic->inputPanel().clientPreedit().toString().find("www.") !=
+                         std::string::npos);
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("BackSpace"), false);
+        FCITX_ASSERT(state->groupedInput_ &&
+                     state->context_.userInput() == originalCode);
+        ic->reset();
+        // Even exact swipes stop being a shortcut after explicit confirmation.
+        sendExactInput(frontend, ic, "ni");
+        confirmGroupedSyllable(ic, "ni");
+        const auto first = allCandidateTexts(ic).front();
+        frontend->call<ITestFrontend::pushCommitExpectation>(first);
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("at"), false);
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("Return"), false);
+        ic->reset();
+        // The h and p groups are singletons, so the email trigger is safe.
+        sendGroupedInput(frontend, ic, "hp");
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("at"), false);
+        FCITX_ASSERT(ic->inputPanel().preedit().toString().find("hp@") !=
+                     std::string::npos);
+        frontend->call<ITestFrontend::pushCommitExpectation>("hp@");
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("Return"), false);
+    });
+}
+
+void testGroupedShuangpinStrokeCandidates(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "grouped-stroke-candidates");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Sensitive);
+        ic->focusIn();
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        auto *helper = instance->addonManager().addon("pinyinhelper", true);
+        FCITX_ASSERT(helper);
+        for (const auto *code : {"hhh", "szhh"}) {
+            const auto matches =
+                helper->call<IPinyinHelper::lookupStroke>(code, 1);
+            FCITX_ASSERT(!matches.empty());
+            const auto &word = matches.front().first;
+            sendGroupedProtocol(frontend, ic, 0x0200e100);
+            for (char c : std::string_view(code)) {
+                frontend->call<ITestFrontend::keyEvent>(
+                    uuid, Key(static_cast<KeySym>(c)), false);
+            }
+            findCandidateOrDie(ic, word);
+            ic->reset();
+            sendGroupedInput(frontend, ic, code);
+            // s shares a key with d. Only hhh consists of singleton taps.
+            FCITX_ASSERT((findCandidate(ic, word) >= 0) ==
+                         (std::string_view(code) == "hhh"));
+            ic->reset();
+            sendExactInput(frontend, ic, code);
+            findCandidateOrDie(ic, word);
+            FCITX_ASSERT(!candidateAction(ic, word, 1) &&
+                         !candidateAction(ic, word, 2));
+            frontend->call<ITestFrontend::pushCommitExpectation>(word);
+            findAndSelectCandidate(ic, word);
+            ic->reset();
+        }
+    });
+}
+
+void testGroupedShuangpinCustomPhraseBoundary(Instance *instance) {
+    instance->eventDispatcher().schedule([instance]() {
+        auto *frontend = instance->addonManager().addon("testfrontend");
+        const auto uuid = frontend->call<ITestFrontend::createInputContext>(
+            "grouped-customphrase-boundary");
+        auto *ic = instance->inputContextManager().findByUUID(uuid);
+        ic->setCapabilityFlags(CapabilityFlag::Sensitive);
+        ic->focusIn();
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        const auto pinned = [&](std::string_view word) {
+            FCITX_ASSERT(findCandidateOrDie(ic, word) == 0) << word;
+            FCITX_ASSERT(!candidateAction(ic, word, 1) &&
+                         candidateAction(ic, word, 2))
+                << word;
+            FCITX_ASSERT(std::ranges::count(allCandidateTexts(ic), word) == 1);
+        };
+        sendGroupedInput(frontend, ic, "ni");
+        FCITX_ASSERT(candidateAction(ic, "你", 0) &&
+                     !candidateAction(ic, "你", 2));
+        candidateAction(ic, "你", 1, true);
+        pinned("你");
+        ic->reset();
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("b"), false);
+        frontend->call<ITestFrontend::keyEvent>(uuid, Key("i"), false);
+        // A QWERTY correction may suggest 你 for bi. It must not be pinned.
+        FCITX_ASSERT(findCandidate(ic, "你") != 0);
+        ic->reset();
+        sendExactInput(frontend, ic, "ni");
+        FCITX_ASSERT(!candidateAction(ic, "你", 2));
+        ic->reset();
+        configureCustomGroups(frontend, ic, CustomRegroupedKeys);
+        sendCustomGroupedInput(frontend, ic, CustomRegroupedKeys, "ni");
+        FCITX_ASSERT(!candidateAction(ic, "你", 2));
+        ic->reset();
+        configureGroupedShuangpin(instance, ic, "MS");
+        sendGroupedInput(frontend, ic, "ni");
+        FCITX_ASSERT(!candidateAction(ic, "你", 2));
+        ic->reset();
+        configureGroupedShuangpin(instance, ic, "Xiaohe");
+        sendGroupedInput(frontend, ic, "ni");
+        pinned("你");
+        confirmGroupedSyllable(ic, "bi");
+        FCITX_ASSERT(findCandidate(ic, "你") < 0);
+        ic->reset();
+        sendGroupedInput(frontend, ic, "ni");
+        candidateAction(ic, "你", 2, true);
+        FCITX_ASSERT(!candidateAction(ic, "你", 2));
+        ic->reset();
+        for (bool exact : {false, true}) {
+            const auto type = [&] {
+                if (exact)
+                    sendExactInput(frontend, ic, "ni");
+                else
+                    sendGroupedInput(frontend, ic, "ni");
+            };
+            type();
+            const auto original = allCandidateTexts(ic);
+            const std::string word = original.front() == "泥" ? "你" : "泥";
+            FCITX_ASSERT(findCandidateOrDie(ic, word) > 0);
+            candidateAction(ic, word, 1, true);
+            pinned(word);
+            FCITX_ASSERT(candidateAction(ic, word, 0));
+            frontend->call<ITestFrontend::pushCommitExpectation>(word);
+            findAndSelectCandidate(ic, word);
+            FCITX_ASSERT(ic->inputPanel().empty());
+            type();
+            pinned(word);
+            FCITX_ASSERT(candidateActionIcon(ic, word, 2) == "unpin-candidate");
+            candidateAction(ic, word, 2, true);
+            FCITX_ASSERT(allCandidateTexts(ic) == original);
+            ic->reset();
+            type();
+            FCITX_ASSERT(allCandidateTexts(ic) == original);
+            ic->reset();
+        }
+        // Both decoded readings of the same glyph share the same two
+        // representatives. Confirming one must never pin the other.
+        auto &context = ic->propertyAs<PinyinState>("pinyinState")->context_;
+        auto *dict = context.ime()->dict();
+        const auto fixture = dict->dictSize();
+        dict->addEmptyDict();
+        dict->addWord(fixture, "bi", "泥", 10.0F);
+        sendGroupedInput(frontend, ic, "ni");
+        confirmGroupedSyllable(ic, "ni");
+        candidateAction(ic, "泥", 1, true);
+        pinned("泥");
+        ic->reset();
+        sendGroupedInput(frontend, ic, "ni");
+        confirmGroupedSyllable(ic, "bi");
+        FCITX_ASSERT(candidateAction(ic, "泥", 1) &&
+                     !candidateAction(ic, "泥", 2));
+        ic->reset();
+        sendGroupedInput(frontend, ic, "ni");
+        confirmGroupedSyllable(ic, "ni");
+        pinned("泥");
+        candidateAction(ic, "泥", 2, true);
+        ic->reset();
+        dict->removeFrom(fixture);
+
+        // Exercise the same actions on a hardware 26-key composition. The
+        // compact lookup must not consult this ordinary user shortcut.
+        const auto typeOrdinary = [&] {
+            sendGroupedProtocol(frontend, ic, 0x0200e100);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("n"), false);
+            frontend->call<ITestFrontend::keyEvent>(uuid, Key("i"), false);
+        };
+        typeOrdinary();
+        const auto normalOrder = allCandidateTexts(ic);
+        candidateAction(ic, "泥", 1, true);
+        FCITX_ASSERT(findCandidateOrDie(ic, "泥") == 0 &&
+                     candidateAction(ic, "泥", 2));
+        ic->reset();
+        sendGroupedInput(frontend, ic, "ni");
+        FCITX_ASSERT(!candidateAction(ic, "泥", 2));
+        ic->reset();
+        typeOrdinary();
+        FCITX_ASSERT(findCandidateOrDie(ic, "泥") == 0);
+        FCITX_ASSERT(candidateActionIcon(ic, "泥", 2) == "unpin-candidate");
+        candidateAction(ic, "泥", 2, true);
+        FCITX_ASSERT(allCandidateTexts(ic) == normalOrder);
+        ic->reset();
+
+        // A symbol pinned as a standalone phrase must not also appear as
+        // a child of 或. Confirming a syllable hides literal pins and actions.
+        sendGroupedInput(frontend, ic, "hi");
+        candidateAction(ic, "∨", 1, true);
+        pinned("∨");
+        confirmGroupedSyllable(ic, "huo");
+        FCITX_ASSERT(!candidateAction(ic, "∨", 1) &&
+                     !candidateAction(ic, "∨", 2));
+        ic->reset();
+        sendGroupedInput(frontend, ic, "hi");
+        candidateAction(ic, "∨", 2, true);
+        FCITX_ASSERT(std::ranges::count(allCandidateTexts(ic), "∨") == 1);
+        ic->reset();
+        sendGroupedInput(frontend, ic, "nihc");
+        FCITX_ASSERT(!candidateAction(ic, "你", 1) &&
+                     !candidateAction(ic, "你", 2));
+        candidateAction(ic, "你好", 1, true);
+        pinned("你好");
+        confirmGroupedSyllable(ic, "bi");
+        FCITX_ASSERT(findCandidate(ic, "你好") < 0);
+        ic->reset();
+        sendGroupedInput(frontend, ic, "nihc");
+        candidateAction(ic, "你好", 2, true);
+        ic->reset();
+    });
+}
 
 void testCustomGroupedShuangpinLayouts(Instance *instance) {
     instance->eventDispatcher().schedule([instance]() {
@@ -2928,8 +3169,7 @@ void testPin(Instance *instance) {
             // Check if deletable action is there.
             FCITX_ASSERT(std::ranges::any_of(
                 actions, [](const auto &a) { return a.id() == 2; }));
-            // This is delete custom phrase action, 痛饮 should be pined to
-            // head.
+            // This is the independent pin removal action.
             actionable->triggerAction(candNew, 2);
         }
         index1 = findCandidateOrDie(ic, "同音");
@@ -3201,6 +3441,8 @@ int main(int argc, char **testArgs) {
         testGroupedShuangpinPreeditModes(&instance);
         testGroupedShuangpinQuickPhraseBoundary(&instance);
         testGroupedShuangpinQuickPhraseTempMode(&instance);
+        testGroupedShuangpinExactQuickPhrase(&instance);
+        testGroupedShuangpinStrokeCandidates(&instance);
         testGroupedShuangpinCustomPhraseBoundary(&instance);
         testGroupedShuangpinModeControl(&instance);
         testGroupedShuangpinHardwareSwitch(&instance);
@@ -3231,6 +3473,8 @@ int main(int argc, char **testArgs) {
     testGroupedShuangpinPreeditModes(&instance);
     testGroupedShuangpinQuickPhraseBoundary(&instance);
     testGroupedShuangpinQuickPhraseTempMode(&instance);
+    testGroupedShuangpinExactQuickPhrase(&instance);
+    testGroupedShuangpinStrokeCandidates(&instance);
     testGroupedShuangpinCustomPhraseBoundary(&instance);
     testGroupedShuangpinModeControl(&instance);
     testGroupedShuangpinHardwareSwitch(&instance);

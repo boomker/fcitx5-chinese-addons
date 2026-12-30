@@ -205,17 +205,19 @@ void StrokeCandidateWord::select(InputContext *inputContext) const {
 
 CustomPhraseCandidateWord::CustomPhraseCandidateWord(
     PinyinEngine *engine, size_t selectLength, CandidateOrder order,
-    std::string value, std::string customPhraseString)
+    std::string value, std::string pinRecord)
     : PinyinAbstractCandidateWord(selectLength, order), engine_(engine),
-      customPhraseString_(std::move(customPhraseString)) {
+      pinRecord_(std::move(pinRecord)) {
     setText(Text(std::move(value)));
 }
 
 void CustomPhraseCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
-    engine_->prepareShuangpinSelection(inputContext, selectLength_,
-                                       text().toString());
+    if (!state->groupedInput_) {
+        engine_->prepareShuangpinSelection(inputContext, selectLength_,
+                                           text().toString());
+    }
     context.selectCustom(selectLength_, text().toString());
     engine_->updateUI(inputContext);
 }
@@ -351,7 +353,9 @@ SpellCandidateWord::SpellCandidateWord(PinyinEngine *engine, std::string word,
 void SpellCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&engine_->factory());
     auto &context = state->context_;
-    engine_->prepareShuangpinSelection(inputContext, selectLength_, word_);
+    if (!state->groupedInput_) {
+        engine_->prepareShuangpinSelection(inputContext, selectLength_, word_);
+    }
     context.selectCustom(selectLength_, word_);
     engine_->updateUI(inputContext);
 }
@@ -480,6 +484,7 @@ enum {
 // Marks the actions that stand for folded symbols. The Android UI lists them
 // in a bubble of their own instead of the action menu.
 constexpr std::string_view FoldedSymbolIcon = "folded-symbol";
+constexpr std::string_view UnpinCandidateIcon = "unpin-candidate";
 
 namespace {
 
@@ -494,6 +499,20 @@ foldedSymbolCandidate(const CandidateWord &candidate) {
 PinyinActionableCandidateList::PinyinActionableCandidateList(
     PinyinEngine *engine, InputContext *inputContext)
     : engine_(engine), inputContext_(inputContext) {}
+
+bool PinyinActionableCandidateList::canBeInsertedAsCustomPhrase(
+    const CandidateWord &candidate) const {
+    const auto *insertable =
+        dynamic_cast<const InsertableAsCustomPhraseInterface *>(&candidate);
+    if (!insertable || insertable->customPhraseString().empty()) {
+        return false;
+    }
+    const auto *state = inputContext_->propertyFor(&engine_->factory());
+    const auto &context = state->context_;
+    return !state->groupedInput_ || isPinyinCandidate(candidate) ||
+           !context.hasSelectedSyllable(context.selectedLength(),
+                                        context.size());
+}
 
 bool PinyinActionableCandidateList::hasAction(
     const CandidateWord &candidate) const {
@@ -523,11 +542,6 @@ std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
         action.setText(_("Forget candidate"));
         result.push_back(std::move(action));
     }
-    // Compact keys are not ordinary custom-phrase shortcuts. Saving their
-    // representative bytes would override unrelated 26-key shortcuts.
-    if (inputContext_->propertyFor(&engine_->factory())->groupedInput_) {
-        return result;
-    }
     // If it's not custom phrase, or order is not at the top.
     const auto *customPhrase =
         dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
@@ -537,12 +551,16 @@ std::vector<CandidateAction> PinyinActionableCandidateList::candidateActions(
         CandidateAction action;
         action.setId(PINYIN_CUSTOMPHRASE);
         action.setText(_("Pin to top as custom phrase"));
+        action.setIcon("pin-candidate");
         result.push_back(std::move(action));
     }
     if (isCustomPhrase(candidate)) {
         CandidateAction action;
         action.setId(PINYIN_DELETE_CUSTOMPHRASE);
         action.setText(_("Delete from custom phrase"));
+        // Candidate-menu removal is a pin toggle. The settings page still
+        // owns actual custom phrase deletion and never comes through here.
+        action.setIcon(std::string(UnpinCandidateIcon));
         result.push_back(std::move(action));
     }
 
@@ -568,31 +586,19 @@ void PinyinActionableCandidateList::triggerAction(
                                               context.isOnFirstPage);
         }
     } break;
-    case PINYIN_CUSTOMPHRASE: {
-        if (const auto *insertable =
-                dynamic_cast<const InsertableAsCustomPhraseInterface *>(
-                    &candidate)) {
-            auto customPhraseString = insertable->customPhraseString();
-            if (!customPhraseString.empty()) {
-                engine_->pinCustomPhrase(inputContext_, customPhraseString);
-            }
-        }
-    } break;
+    case PINYIN_CUSTOMPHRASE:
     case PINYIN_DELETE_CUSTOMPHRASE: {
-        if (const auto *customPhrase =
-                dynamic_cast<const PinyinAbstractCandidateWord *>(&candidate);
-            customPhrase && customPhrase->isCustomPhrase()) {
-            if (const auto *insertable =
-                    dynamic_cast<const InsertableAsCustomPhraseInterface *>(
-                        &candidate)) {
-                auto customPhraseString = insertable->customPhraseString();
-                if (!customPhraseString.empty()) {
-                    engine_->deleteCustomPhrase(inputContext_,
-                                                customPhraseString);
-                }
-            }
+        // A menu may outlive its composition, even at the same bulk index.
+        const auto list = inputContext_->inputPanel().candidateList();
+        if (list && list->toActionable() == this &&
+            !foldedSymbolCandidate(candidate) &&
+            canBeInsertedAsCustomPhrase(candidate) &&
+            (id != PINYIN_DELETE_CUSTOMPHRASE || isCustomPhrase(candidate))) {
+            engine_->updateCustomPhrase(inputContext_, candidate,
+                                        id == PINYIN_DELETE_CUSTOMPHRASE);
         }
-    } break;
+        break;
+    }
     default:
         if (const auto *symbol = foldedSymbolCandidate(candidate);
             symbol && id >= PINYIN_FOLDED_SYMBOL) {

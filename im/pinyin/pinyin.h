@@ -483,6 +483,9 @@ public:
     std::optional<std::vector<std::string>> pendingGroupedKeys_;
     std::shared_ptr<const libime::ShuangpinProfile> groupedSourceProfile_;
     std::shared_ptr<const libime::ShuangpinProfile> groupedProfile_;
+    std::string groupedPinPrefix_;
+    std::shared_ptr<const libime::ShuangpinProfile> pinProfile_;
+    std::string pinPrefix_;
     // Exact source spellings, keyed by encoded syllable + grouped input.
     std::unordered_map<std::string, std::string> groupedPreeditCodes_;
     bool groupedInput_ = false;
@@ -647,10 +650,8 @@ public:
 
     void resetForgetCandidate(InputContext *inputContext) const;
     void forgetCandidate(InputContext *inputContext, size_t index);
-    void pinCustomPhrase(InputContext *inputContext,
-                         const std::string &customPhrase);
-    void deleteCustomPhrase(InputContext *inputContext,
-                            const std::string &customPhrase);
+    void updateCustomPhrase(InputContext *inputContext,
+                            const CandidateWord &candidate, bool remove);
 
     FCITX_ADDON_DEPENDENCY_LOADER(cloudpinyin, instance_->addonManager());
     FCITX_ADDON_DEPENDENCY_LOADER(pinyinhelper, instance_->addonManager());
@@ -754,7 +755,7 @@ private:
     void loadSymbols(const UnixFD &file);
     void loadDict(const std::string &fullPath,
                   std::list<std::unique_ptr<TaskToken>> &taskTokens);
-    void saveCustomPhrase();
+    void savePins(bool grouped);
 
     Instance *instance_;
     PinyinEngineConfig config_;
@@ -785,6 +786,10 @@ private:
     std::unique_ptr<HandlerTableEntry<EventHandler>> event_;
     std::unique_ptr<HandlerTableEntry<EventHandler>> candidateViewportEvent_;
     CustomPhraseDict customPhrase_;
+    std::optional<CustomPhraseDict> groupedPins_;
+    std::optional<CustomPhraseDict> candidatePins_;
+    bool groupedPinsDirty_ = false;
+    bool candidatePinsDirty_ = false;
     SymbolDict symbols_;
     std::unique_ptr<EnglishPredictor> englishPredictor_;
     WorkerThread worker_;
