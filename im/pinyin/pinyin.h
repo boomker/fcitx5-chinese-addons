@@ -496,6 +496,9 @@ public:
     // Hanzi prefix. Capitalized English adds spelling candidates.
     InputBuffer literalInput_;
     bool englishInput_ = false;
+    // Preserve exact swipe aliases and group representatives for pin lookup
+    // when a popup or wildcard moves compact input to the literal buffer.
+    std::optional<std::string> englishGroupedCode_;
     // Preserved composing text before an English suffix started by a popup.
     std::string englishInputPrefix_;
     // The last selected standalone English word can seed a learned phrase
@@ -504,6 +507,9 @@ public:
     // One allowed-letter set for each English composing position. Singleton
     // sets are exact keys; compact taps retain every letter in their group.
     std::vector<std::string> englishGroups_;
+    // Offsets entered via popup or other actions excluded from phrase matching.
+    // Ordinary taps need no per-keystroke allocation.
+    std::vector<size_t> nonTapPositions_;
     bool lastIsPunc_ = false;
 
     struct ShuangpinSelection {

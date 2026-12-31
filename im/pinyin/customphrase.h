@@ -71,55 +71,36 @@ public:
         });
     }
 
-    template <typename T>
-    bool foreachMatchingPrefix(const std::vector<std::string> &letters,
-                               const T &callback) const {
-        if (letters.empty()) {
-            return true;
+    // Each tap consumes one trie edge. Follow only live paths and report
+    // terminals at exactly the input depth, without enumerating completions.
+    template <typename GroupAt, typename Callback>
+    void foreachMatchingGroups(size_t size, GroupAt groupAt,
+                               const Callback &callback) const {
+        if (data_.empty()) {
+            return;
         }
-        using Prefix = std::pair<TrieType::position_type, std::string>;
-        std::vector<Prefix> prefixes{{0, {}}};
-        for (const auto &group : letters) {
-            std::vector<Prefix> next;
-            for (const auto &[position, prefix] : prefixes) {
-                for (const auto letter : group) {
-                    const auto append = [&](char candidate) {
-                        auto nextPosition = position;
-                        const auto result = index_.traverseRaw(
-                            std::string_view(&candidate, 1), nextPosition);
-                        if (!TrieType::isNoPathRaw(result)) {
-                            next.emplace_back(nextPosition,
-                                              prefix + candidate);
+        std::vector<TrieType::position_type> positions{0}, next;
+        for (size_t i = 0; i < size; ++i) {
+            const auto group = groupAt(i);
+            next.clear();
+            for (const auto position : positions) {
+                for (const char letter : group) {
+                    auto child = position;
+                    const auto index = index_.traverse(&letter, 1, child);
+                    if (i + 1 == size) {
+                        if (TrieType::isValid(index) && !callback(data_[index])) {
+                            return;
                         }
-                    };
-                    append(letter);
-                    if (letter >= 'a' && letter <= 'z') {
-                        append(letter - 'a' + 'A');
-                    } else if (letter >= 'A' && letter <= 'Z') {
-                        append(letter - 'A' + 'a');
+                    } else if (!TrieType::isNoPath(index)) {
+                        next.push_back(child);
                     }
                 }
             }
-            prefixes = std::move(next);
-            if (prefixes.empty()) {
-                return true;
+            if (next.empty()) {
+                return;
             }
+            positions.swap(next);
         }
-
-        std::string suffix;
-        for (const auto &[position, prefix] : prefixes) {
-            if (!index_.foreach(
-                    [this, &suffix, &prefix, &callback](
-                        uint32_t index, size_t length,
-                        TrieType::position_type suffixPosition) {
-                        index_.suffix(suffix, length, suffixPosition);
-                        return callback(prefix + suffix, data_[index]);
-                    },
-                    position)) {
-                return false;
-            }
-        }
-        return true;
     }
 
 private:

@@ -530,10 +530,86 @@ bool hasEnglishGroups(const PinyinState &state) {
            });
 }
 
+// Android marks popup and other non-typing actions on the virtual key.
+// Compact horizontal swipes are exact input, with their own keysyms.
+constexpr auto NonTapLetter = static_cast<KeyState>(1U << 23);
+
+void editNonTapPositions(PinyinState &state, size_t from, size_t removed,
+                         size_t inserted, bool nonTap = false) {
+    auto &positions = state.nonTapPositions_;
+    // Appending to a long literal sequence stays constant-time.
+    if (positions.empty() || positions.back() < from) {
+        if (nonTap && inserted) {
+            positions.push_back(from);
+        }
+        return;
+    }
+    const auto first = std::ranges::lower_bound(positions, from);
+    const auto last = std::lower_bound(first, positions.end(), from + removed);
+    const auto next = positions.erase(first, last);
+    for (auto it = next; it != positions.end(); ++it) {
+        *it = *it - removed + inserted;
+    }
+    if (nonTap && inserted) {
+        positions.insert(next, from);
+    }
+}
+
+// Match the original key positions, never the decoded spelling, a cursor
+// prefix or the lowercased English prediction input.
+template <typename Callback>
+void foreachCustomPhrase(const CustomPhraseDict &dict, const PinyinState &state,
+                         const Callback &callback) {
+    const auto &context = state.context_;
+    const bool english = state.englishInput_;
+    const InputBuffer &buffer = english ? state.literalInput_ : context;
+    if (buffer.empty() || buffer.cursor() != buffer.size() ||
+        !state.nonTapPositions_.empty() ||
+        (!english && (context.selectedLength() ||
+                      context.hasSelectedSyllable(0, context.size())))) {
+        return;
+    }
+    const std::string_view input = buffer.userInput();
+    // An uppercase popup preserves the compact prefix for display. Even
+    // after deleting the popup, its displayed capitals are not typed keys.
+    const auto prefix = state.englishInputPrefix_.size();
+    if (prefix && (!state.englishGroupedCode_ ||
+                   state.englishGroupedCode_->size() != input.size())) {
+        return;
+    }
+    if (english ? !prefix && !hasEnglishGroups(state) : !state.groupedInput_) {
+        if (const auto *results = dict.lookup(input)) {
+            callback(*results);
+        }
+        return;
+    }
+    if (english && prefix + state.englishGroups_.size() != input.size()) {
+        return;
+    }
+    dict.foreachMatchingGroups(input.size(), [&](size_t i) -> std::string_view {
+        if (english && i >= prefix) {
+            const auto &group = state.englishGroups_[i - prefix];
+            return group.size() > 1 ? std::string_view(group) : input.substr(i, 1);
+        }
+        const auto key = english ? (*state.englishGroupedCode_)[i] : input[i];
+        if (const auto exact = groupedExactLetter(key)) {
+            constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyz";
+            return alphabet.substr(exact - 'a', 1);
+        }
+        for (const auto &group : state.groupedKeys_) {
+            if (group.front() == key) {
+                return group;
+            }
+        }
+        return {};
+    }, callback);
+}
+
 // Synchronize suffix metadata after editing the literal buffer. All positions
 // here are UTF-8 character indices; the preserved prefix is not an English group.
 void updateEnglishInput(PinyinState &state, size_t from, size_t removed,
-                        size_t inserted, std::string group = {}) {
+                        size_t inserted, std::string group = {},
+                        char compactKey = 0) {
     const auto prefixChars = utf8::length(state.englishInputPrefix_);
     auto &groups = state.englishGroups_;
     const auto suffixIndex = [prefixChars, &groups](size_t index) {
@@ -543,6 +619,14 @@ void updateEnglishInput(PinyinState &state, size_t from, size_t removed,
     const auto first = suffixIndex(from);
     const auto last = suffixIndex(from + removed);
     groups.erase(groups.begin() + first, groups.begin() + last);
+    if (auto &code = state.englishGroupedCode_) {
+        code->erase(from, removed);
+        for (size_t i = 0; i < inserted; ++i) {
+            const auto key = compactKey ? compactKey : group.empty()
+                ? state.literalInput_.viewAt(from + i).front() : group.front();
+            code->insert(from + i, 1, key);
+        }
+    }
 
     auto newPrefixChars = prefixChars;
     if (from < prefixChars) {
@@ -2431,7 +2515,11 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         choices.push_back({selected, state->context_.selectedSentence().size(), selectedSymbol});
     }
     if (state->literalInput_.empty()) {
+        if (state->context_.empty()) {
+            state->nonTapPositions_.clear();
+        }
         state->englishInput_ = false;
+        state->englishGroupedCode_.reset();
         state->englishInputPrefix_.clear();
         state->englishGroups_.clear();
     }
@@ -2514,23 +2602,36 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             std::unordered_set<std::string> seen;
             if (!wildcard) {
                 size_t customCandidateCount = 0;
-                customPhrase_.foreachMatchingPrefix(
-                    state->englishGroups_,
-                    [&](const std::string &,
-                        const std::vector<CustomPhrase> &results) {
+                const auto phrasePins = [&]() -> const std::vector<CustomPhrase> * {
+                    if (const auto &code = state->englishGroupedCode_) {
+                        return groupedPins_ ? groupedPins_->lookup(
+                            pinKey(*code, state->groupedPinPrefix_)) : nullptr;
+                    }
+                    return candidatePins_ ? candidatePins_->lookup(
+                        candidatePinKey(*state, input)) : nullptr;
+                };
+                const std::vector<CustomPhrase> *hidden = nullptr;
+                bool checkedPins = false;
+                foreachCustomPhrase(
+                    customPhrase_, *state,
+                    [&](const std::vector<CustomPhrase> &results) {
+                        if (!checkedPins) {
+                            hidden = phrasePins();
+                            checkedPins = true;
+                        }
                         for (const auto &result : results) {
-                            if (result.order() <= 0) {
+                            if (result.order() <= 0 ||
+                                hiddenCustomPhrase(hidden, result.value())) {
                                 continue;
                             }
                             auto phrase = result.evaluate(
                                 [this, inputContext](std::string_view key) {
                                     return evaluateCustomPhrase(inputContext, key);
                                 });
-                            auto word = englishPrefix + phrase;
-                            if (seen.insert(word).second) {
+                            if (!phrase.empty() && seen.insert(phrase).second) {
                                 candidates->append<LiteralCandidateWord>(
                                     this, inputContext, fullInput,
-                                    std::move(word));
+                                    std::move(phrase));
                                 if (++customCandidateCount >= 64) {
                                     return false;
                                 }
@@ -2679,6 +2780,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         inputContext->updateUserInterface(UserInterfaceComponent::InputPanel);
         initPredict(inputContext);
         state->context_.clear();
+        state->nonTapPositions_.clear();
         return;
     }
     // Only a direct, complete candidate selection may survive to the commit
@@ -2805,12 +2907,6 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                     letters.size() == 2);
             }
         }
-        if (pinyinCandidates.empty() && !correction &&
-            groupedSpellCandidates.empty() && !exactEnglish &&
-            codeCandidates.empty()) {
-            break;
-        }
-
         auto candidateList = std::make_unique<CommonCandidateList>();
         candidateList->setPageSize(*config_.pageSize);
         candidateList->setCursorPositionAfterPaging(
@@ -2839,13 +2935,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                           CandidateOrder{order - 1, customCandidateMap.size()},
                           text, std::move(record)));
         };
-        const auto *phrases = state->groupedInput_
-                                  ? nullptr
-                                  : customPhrase_.lookup(pyBeforeCursor);
-        if (phrases) {
+        foreachCustomPhrase(customPhrase_, *state, [&](const auto &phrases) {
             // '@' refers to a live, enabled source entry. Negative records
             // hide only this raw value, before any dynamic evaluation.
-            for (const auto &result : *phrases) {
+            for (const auto &result : phrases) {
                 if (result.order() <= 0 ||
                     hiddenCustomPhrase(pins, result.value())) {
                     continue;
@@ -2856,6 +2949,12 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                     });
                 addPhrase(phrase, result.order(), "@" + result.value());
             }
+            return true;
+        });
+        if (pinyinCandidates.empty() && !correction &&
+            groupedSpellCandidates.empty() && !exactEnglish &&
+            codeCandidates.empty() && customCandidateMap.empty()) {
+            break;
         }
         // Keep the raw source above when a later import matches a literal.
         // A leading ':' records a literal. Other compact pins need a live
@@ -5049,9 +5148,11 @@ void PinyinEngine::forgetCandidate(InputContext *inputContext, size_t index) {
         }
     }
     resetForgetCandidate(inputContext);
+    auto nonTaps = std::move(state->nonTapPositions_);
     doReset(inputContext);
 
     state->context_.type(currentInput);
+    state->nonTapPositions_ = std::move(nonTaps);
     updateUI(inputContext);
 }
 
@@ -5110,24 +5211,25 @@ void PinyinEngine::updateCustomPhrase(InputContext *inputContext,
         record += ':' + phrase;
         // Only evaluate hidden dynamic entries on an explicit re-pin. Keep
         // the original source so settings can still disable or edit it.
-        const auto *results = grouped || remove ? nullptr : customPhrase_.lookup(code);
-        if (results) {
-            const auto *pins = store->lookup(key);
-            for (const auto &result : *results) {
-                if (result.order() <= 0 ||
-                    !hiddenCustomPhrase(pins, result.value())) {
-                    continue;
+        if (const auto *pins = store->lookup(key); pins && !remove) {
+            foreachCustomPhrase(customPhrase_, *state, [&](const auto &results) {
+                for (const auto &result : results) {
+                    if (result.order() <= 0 ||
+                        !hiddenCustomPhrase(pins, result.value())) {
+                        continue;
+                    }
+                    if (result.evaluate([this, inputContext](std::string_view name) {
+                            return evaluateCustomPhrase(inputContext, name);
+                        }) == phrase) {
+                        record = "@" + result.value();
+                        return false;
+                    }
                 }
-                if (result.evaluate([this, inputContext](std::string_view name) {
-                        return evaluateCustomPhrase(inputContext, name);
-                    }) == phrase) {
-                    record = "@" + result.value();
-                    break;
-                }
-            }
+                return true;
+            });
         }
     }
-    if (!grouped && record.starts_with('@')) {
+    if (record.starts_with('@')) {
         // A source imported after a pin can share the displayed candidate.
         // Remove just its literal and matching reading before applying the
         // source action. Never evaluate a live template a second time here.
@@ -5141,7 +5243,7 @@ void PinyinEngine::updateCustomPhrase(InputContext *inputContext,
     }
     if (remove) {
         store->removePhrase(key, record);
-        if (!grouped && record.starts_with('@')) {
+        if (record.starts_with('@')) {
             store->addPhrase(key, record, -1);
         }
     } else {
@@ -5331,6 +5433,9 @@ bool PinyinEngine::handleEnglishWildcard(KeyEvent &event) {
         if (!hasLetters(letters)) {
             return false;
         }
+        if (state->groupedInput_) {
+            state->englishGroupedCode_ = input;
+        }
         context.clear();
         setGroupedInput(inputContext, false);
         // The compact Pinyin buffer already uses '*' as a private key alias.
@@ -5341,6 +5446,9 @@ bool PinyinEngine::handleEnglishWildcard(KeyEvent &event) {
     } else if (!state->englishInput_ || literal.cursor() != literal.size() ||
                !hasLetters(state->englishGroups_) || !literal.type('*')) {
         return false;
+    }
+    if (auto &code = state->englishGroupedCode_) {
+        code->push_back('*');
     }
     state->englishGroups_.emplace_back("*");
     event.filterAndAccept();
@@ -5707,6 +5815,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             // The placeholder has one editing position, but is never offered
             // or committed as an arbitrary representative letter.
             if (state->literalInput_.type(letters.size() == 1 ? letters : "*")) {
+                editNonTapPositions(*state, cursor, 0, 1);
                 updateEnglishInput(*state, cursor, 0, 1, std::move(letters));
             }
             updateUI(inputContext);
@@ -5739,7 +5848,10 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
         if ((state->context_.empty() &&
              profile->validInitial().contains(chr)) ||
             (!state->context_.empty() && profile->validInput().contains(chr))) {
-            state->context_.type(std::string(1, chr));
+            const auto cursor = state->context_.cursor();
+            if (state->context_.type(std::string(1, chr))) {
+                editNonTapPositions(*state, cursor, 0, 1);
+            }
             updateUI(inputContext);
         }
         return;
@@ -5754,7 +5866,10 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
         const auto key = GroupedExactCharacters[sym - GroupedExactBase];
         // An exact letter is editable input even when this scheme cannot
         // start a syllable with it. Do not discard it with validInitial().
-        state->context_.type(std::string(1, key));
+        const auto cursor = state->context_.cursor();
+        if (state->context_.type(std::string(1, key))) {
+            editNonTapPositions(*state, cursor, 0, 1);
+        }
         updateUI(inputContext);
         return;
     }
@@ -5770,7 +5885,10 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             state->literalInput_.empty() && !state->context_.empty() &&
             state->context_.hasSelectedSyllable(
                 state->context_.selectedLength(), state->context_.size())) {
-            state->context_.type(std::string(1, letter));
+            const auto cursor = state->context_.cursor();
+            if (state->context_.type(std::string(1, letter))) {
+                editNonTapPositions(*state, cursor, 0, 1, true);
+            }
             updateUI(inputContext);
             return;
         }
@@ -5793,8 +5911,8 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                 state->groupedSourceProfile_->validInput().contains(';');
             // An interior insertion preserves the existing raw code and
             // cursor instead of reinterpreting its ambiguous groups.
-            startsGroupedEnglish =
-                state->groupedInput_ && index < 26 && selected == 0 &&
+            const bool hasGroupedCode =
+                state->groupedInput_ && selected == 0 &&
                 context.cursor() == context.size() &&
                 context.nextSyllableOffset() == selected && prefix.empty() &&
                 !context.hasSelectedSyllable(selected, context.size()) &&
@@ -5802,6 +5920,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                 std::ranges::all_of(allRemaining, [](char chr) {
                     return charutils::islower(chr) || groupedExactLetter(chr);
                 });
+            startsGroupedEnglish = hasGroupedCode && index < 26;
             const auto literalCode = [&](std::string_view code) {
                 if (!state->groupedInput_) {
                     return std::string(code);
@@ -5824,6 +5943,9 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                 startsGroupedEnglish
                     ? groupedEnglishLetters(allRemaining, state->groupedKeys_)
                     : std::vector<std::string>{};
+            if (hasGroupedCode) {
+                state->englishGroupedCode_ = allRemaining;
+            }
             state->context_.clear();
             setGroupedInput(inputContext, false);
             state->literalInput_.type(text);
@@ -5841,16 +5963,21 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             setGroupedInput(inputContext, false);
         }
         if (startsEnglish) {
+            state->englishGroupedCode_.emplace();
             state->englishInput_ = true;
             state->englishInputPrefix_.clear();
         }
         const auto cursor = state->literalInput_.cursor();
         if (state->literalInput_.type(letter) && state->englishInput_) {
-            updateEnglishInput(*state, cursor, 0, 1);
+            editNonTapPositions(*state, cursor, 0, 1, literalKey);
+            updateEnglishInput(*state, cursor, 0, 1, {},
+                               exactKey ? GroupedExactCharacters[index] : letter);
         }
         updateUI(inputContext);
         return;
     }
+    const bool nonTapLetter = event.isVirtual() &&
+                              event.origKey().states().test(NonTapLetter);
     // Keep capitalized English inside the current IM and onscreen layout.
     if (event.key().isUAZ() && state->context_.empty() &&
         state->literalInput_.empty()) {
@@ -5858,6 +5985,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
         state->englishInput_ = true;
         state->englishGroups_ = {std::string(1, charutils::tolower(keyChr.get()))};
         state->literalInput_.type(keyStr.get());
+        editNonTapPositions(*state, 0, 0, 1, nonTapLetter);
         event.filterAndAccept();
         updateUI(inputContext);
         return;
@@ -5925,13 +6053,14 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                 // QuickPhrase compares the visible buffer on backspace, while
                 // the decoder must resume with the original group/swipe bytes.
                 const auto saved = raw;
+                const auto nonTaps = state->nonTapPositions_;
                 const auto profile = compact ? state->groupedProfile_ : nullptr;
                 doReset(inputContext);
                 quickphrase()->call<IQuickPhrase::trigger>(inputContext, "", "",
                                                            "", "", Key());
                 quickphrase()->call<IQuickPhrase::setBufferWithRestoreCallback>(
                     inputContext, text, compact ? *compact : saved,
-                    [this, saved, profile](InputContext *ic,
+                    [this, saved, profile, nonTaps](InputContext *ic,
                                            const std::string &) {
                         if (this->instance()->inputMethodEngine(ic) == this) {
                             auto *state = ic->propertyFor(&factory_);
@@ -5944,6 +6073,7 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
                             }
                             doReset(ic);
                             state->context_.type(saved);
+                            state->nonTapPositions_ = nonTaps;
                             updateUI(ic);
                         }
                     });
@@ -6177,13 +6307,14 @@ void PinyinEngine::keyEvent(const InputMethodEntry &entry, KeyEvent &event) {
             }
         }
     }
-    if (literalInput && state->englishInput_) {
-        if (buffer.size() > originalSize) {
-            updateEnglishInput(*state, originalCursor, 0,
-                               buffer.size() - originalSize);
-        } else if (buffer.size() < originalSize) {
-            const auto from = std::min(buffer.cursor(), originalCursor);
-            updateEnglishInput(*state, from, originalSize - buffer.size(), 0);
+    if (buffer.size() != originalSize) {
+        const auto from = std::min(buffer.cursor(), originalCursor);
+        const auto common = std::min(buffer.size(), originalSize);
+        const auto removed = originalSize - common;
+        const auto inserted = buffer.size() - common;
+        editNonTapPositions(*state, from, removed, inserted, nonTapLetter);
+        if (literalInput && state->englishInput_) {
+            updateEnglishInput(*state, from, removed, inserted);
         }
     }
     if (handlePunc(event, keyChr)) {
@@ -6241,7 +6372,9 @@ void PinyinEngine::selectEnglishCandidate(InputContext *inputContext,
 void PinyinEngine::doReset(InputContext *inputContext) const {
     auto *state = inputContext->propertyFor(&factory_);
     state->literalInput_.clear();
+    state->nonTapPositions_.clear();
     state->englishInput_ = false;
+    state->englishGroupedCode_.reset();
     state->englishInputPrefix_.clear();
     state->lastEnglishCommit_.clear();
     state->englishGroups_.clear();
@@ -6483,6 +6616,7 @@ void PinyinEngine::cloudPinyinSelected(InputContext *inputContext,
         }
     }
     state->context_.clear();
+    state->nonTapPositions_.clear();
     commitCandidate(inputContext, selected + word);
     state->selections_.clear();
     inputContext->inputPanel().reset();
