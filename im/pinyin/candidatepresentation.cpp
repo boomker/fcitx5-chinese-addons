@@ -188,14 +188,19 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     entries.reserve(rawState_.size());
     infos.reserve(rawState_.size());
     std::unordered_set<const CandidateWord *> emitted;
-    std::vector<std::pair<const CandidateWord *, std::string_view>> following;
+    struct Follower {
+        const CandidateWord *word;
+        std::string_view text;
+        std::string_view key;
+    };
+    std::vector<Follower> following;
     for (const auto *word : ordinary) {
         const auto *pinyin = dynamic_cast<const PinyinAbstractCandidateWord *>(word);
         const auto *lua = dynamic_cast<const LuaCandidateWord *>(word);
         if (!followKeys_.empty() && !lua && (!pinyin || pinyin->isCustomPhrase())) {
             const auto it = followKeys_.find(word->text().toString());
             if (it != followKeys_.end()) {
-                following.emplace_back(word, it->second);
+                following.push_back({word, it->first, it->second});
                 continue;
             }
         }
@@ -231,47 +236,79 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     if (!following.empty()) {
         // Rank without followers first so they do not consume quotas.
         const auto baseSize = entries.size();
-        for (const auto &[word, key] : following) {
-            entries.push_back({identity(word)});
+        const auto missing = baseSize + following.size();
+        std::unordered_map<std::string_view, size_t> anchors;
+        for (const auto &item : following) {
+            anchors.emplace(item.key, missing);
+            entries.push_back({identity(item.word)});
             infos.emplace_back();
         }
+        // Resolve once against the full list. A spelling replaced by a custom
+        // phrase can still be the anchor for another matched compact code.
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto &entry = entries[i];
+            if (entry.group || entry.id.word->isPlaceHolder()) continue;
+            auto it = i < baseSize ? anchors.find(entry.id.word->text().toString())
+                                   : anchors.find(following[i - baseSize].text);
+            if (it != anchors.end() && it->second == missing) it->second = i;
+        }
         anchored.resize(entries.size());
-        const auto insertFollowers = [&](std::vector<size_t> &order, bool bulk) {
-            std::unordered_map<std::string_view, size_t> anchors;
-            for (const auto &[word, key] : following) anchors.emplace(key, 0);
+        std::unordered_map<size_t, std::vector<size_t>> runs, children;
+        for (size_t i = 0; i < following.size(); ++i) {
+            const auto parent = anchors.at(following[i].key);
+            anchored[baseSize + i] = parent != missing;
+            auto &groups = parent < baseSize || parent == missing ? runs : children;
+            groups[parent].push_back(baseSize + i);
+        }
+        if (!children.empty()) {
+            // Each follower has one parent. Expand rooted chains in file order
+            // without recursion, even for a long imported chain.
+            std::vector<bool> placed(following.size());
+            std::vector<size_t> pending;
+            for (auto &[root, run] : runs) {
+                pending.assign(run.rbegin(), run.rend());
+                run.clear();
+                while (!pending.empty()) {
+                    const auto index = pending.back();
+                    pending.pop_back();
+                    placed[index - baseSize] = true;
+                    run.push_back(index);
+                    if (auto it = children.find(index); it != children.end()) {
+                        pending.insert(pending.end(), it->second.rbegin(), it->second.rend());
+                    }
+                }
+            }
+            // Cycles have no root. Keep each remaining candidate once, in the
+            // same stable fallback order as entries without a matching code.
+            for (size_t i = 0; i < following.size(); ++i) {
+                if (placed[i]) continue;
+                anchored[baseSize + i] = false;
+                runs[missing].push_back(baseSize + i);
+            }
+        }
+        const auto insertFollowers = [&](std::vector<size_t> &order) {
             size_t fallback = 0;
             while (fallback < order.size() && infos[order[fallback]].fixed) ++fallback;
-            for (size_t i = 0; i < order.size(); ++i) {
-                const auto &entry = entries[order[i]];
-                if (entry.group || entry.id.word->isPlaceHolder()) continue;
-                const auto text = entry.id.word->text().toString();
-                auto it = anchors.find(text);
-                if (it != anchors.end() && !it->second) it->second = i + 1;
-            }
-            std::unordered_map<size_t, std::vector<size_t>> slots;
-            for (size_t i = 0; i < following.size(); ++i) {
-                const auto after = anchors.at(following[i].second);
-                // Fall back only if the code is absent from the full list.
-                // A deferred code takes its followers to the later page.
-                if (!bulk && !after && anchored[baseSize + i]) continue;
-                slots[after ? after : fallback].push_back(baseSize + i);
-                if (bulk) anchored[baseSize + i] = after != 0;
-            }
             std::vector<size_t> result;
             result.reserve(order.size() + following.size());
-            for (size_t i = 0; i <= order.size(); ++i) {
-                if (auto it = slots.find(i); it != slots.end()) {
+            const auto appendRun = [&](size_t index) {
+                if (auto it = runs.find(index); it != runs.end()) {
                     result.insert(result.end(), it->second.begin(), it->second.end());
                 }
-                if (i < order.size()) result.push_back(order[i]);
+            };
+            for (size_t i = 0; i <= order.size(); ++i) {
+                if (i == fallback) appendRun(missing);
+                if (i == order.size()) break;
+                result.push_back(order[i]);
+                appendRun(order[i]);
             }
             order.swap(result);
         };
         bulkOrder.resize(baseSize);
         std::iota(bulkOrder.begin(), bulkOrder.end(), 0);
-        insertFollowers(bulkOrder, true);
+        insertFollowers(bulkOrder);
         plan.indices.resize(plan.firstPageSize);
-        insertFollowers(plan.indices, false);
+        insertFollowers(plan.indices);
         plan.firstPageSize = plan.indices.size();
     }
     std::vector<size_t> front;
