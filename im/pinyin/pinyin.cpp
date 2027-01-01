@@ -763,15 +763,17 @@ const CandidateWord *highlightedCandidate(InputContext *inputContext) {
 
 class LiteralCandidateWord : public CandidateWord {
 public:
+    enum class Kind { Literal, DeferredCompletion, CustomPhrase };
+
     LiteralCandidateWord(PinyinEngine *engine, InputContext *inputContext,
                          std::string input, std::string word,
-                         bool deferred = false)
+                         Kind kind = Kind::Literal)
         : CandidateWord(Text(word)), engine_(engine),
           inputContext_(inputContext), input_(std::move(input)),
-          word_(std::move(word)),
+          word_(std::move(word)), kind_(kind),
           groups_(
               inputContext->propertyFor(&engine->factory())->englishGroups_) {
-        setDeferredFallback(deferred);
+        setDeferredFallback(kind == Kind::DeferredCompletion);
     }
 
     void select(InputContext *inputContext) const override {
@@ -781,12 +783,17 @@ public:
         const auto *state = inputContext->propertyFor(&engine_->factory());
         if (!state->englishInput_ ||
             state->literalInput_.userInput() != input_ ||
-            state->englishGroups_ != groups_ ||
-            !word_.starts_with(state->englishInputPrefix_)) {
+            state->englishGroups_ != groups_) {
             return;
         }
-        const auto prefixLength = state->englishInputPrefix_.size();
-        const auto word = std::string_view(word_).substr(prefixLength);
+        // Whole-code phrases replace even a compact prefix preserved for display.
+        const std::string_view prefix = kind_ == Kind::CustomPhrase
+                                            ? std::string_view{}
+                                            : state->englishInputPrefix_;
+        if (!word_.starts_with(prefix)) {
+            return;
+        }
+        const auto word = std::string_view(word_).substr(prefix.size());
         if (isEnglishWord(word)) {
             engine_->selectEnglishCandidate(inputContext, word_,
                                             std::string(word));
@@ -801,6 +808,7 @@ private:
     InputContext *inputContext_;
     std::string input_;
     std::string word_;
+    Kind kind_;
     std::vector<std::string> groups_;
 };
 
@@ -2641,7 +2649,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                                 }
                                 candidates->append<LiteralCandidateWord>(
                                     this, inputContext, fullInput,
-                                    std::move(phrase));
+                                    std::move(phrase),
+                                    LiteralCandidateWord::Kind::CustomPhrase);
                                 if (++customCandidateCount >= 64) {
                                     return false;
                                 }
@@ -2670,7 +2679,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                      takeCompletionSlot(remainingEnglishCompletions))) {
                     candidates->append<LiteralCandidateWord>(
                         this, inputContext, fullInput, std::move(word),
-                        deferred);
+                        deferred ? LiteralCandidateWord::Kind::DeferredCompletion
+                                 : LiteralCandidateWord::Kind::Literal);
                     hasDeferredCompletions |= deferred;
                     hasFirstPageCompletion |= !deferred;
                 }
