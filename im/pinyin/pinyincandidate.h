@@ -231,6 +231,8 @@ public:
     void select(InputContext *inputContext) const override;
 
     std::string customPhraseString() const override { return word_; }
+    bool preferSymbol() const { return preferSymbol_; }
+    void setPreferSymbol(bool value) { preferSymbol_ = value; }
     bool isRareEnglish() const { return rareEnglish_; }
     size_t matchedLength() const { return matchedLength_; }
     void setRareEnglish(bool rare) { rareEnglish_ = rare; }
@@ -239,6 +241,7 @@ private:
     PinyinEngine *engine_;
     std::string word_;
     bool rareEnglish_ = false;
+    bool preferSymbol_ = false;
     size_t matchedLength_ = 0;
 };
 

@@ -239,6 +239,50 @@ void testFirstPageQuotasKeepOrderAndEveryCandidate() {
                                       plan.indices.begin() + plan.firstPageSize) ==
                   std::vector<size_t>{1, 3}));
 
+    // An exact English spelling gets one competing slot only while both
+    // it and its first symbol are eligible. Preserve the complete bulk tail.
+    std::vector<FirstPageCandidateInfo> learned(6);
+    learned[1].symbol = true;
+    learned[1].source = 0;
+    learned[2].mixedPinyinEnglish = true;
+    learned[3].symbol = learned[3].preferredSymbol = true;
+    learned[3].source = 2;
+    learned[4].symbol = true;
+    learned[4].source = 2;
+    const auto check = [&](size_t size, const std::vector<size_t> &indices) {
+        const auto result =
+            abbreviationFirstPageOrder(learned, learned.size(), one);
+        FCITX_ASSERT(result.firstPageSize == size && result.indices == indices)
+            << result.firstPageSize << result.indices;
+    };
+    check(4, {0, 2, 3, 5, 1, 4});
+    learned[0].fixed = true;
+    check(4, {0, 2, 3, 5, 1, 4});
+    learned[0].fixed = false;
+    const auto narrow = abbreviationFirstPageOrder(learned, 2, one);
+    FCITX_ASSERT(narrow.firstPageSize == 2 &&
+                 std::ranges::is_sorted(narrow.indices));
+    one.symbols = 0;
+    check(3, {0, 2, 5, 1, 3, 4});
+    one.symbols.reset();
+    check(6, {0, 1, 2, 3, 4, 5});
+    one.symbols = 2;
+    check(5, {0, 1, 2, 3, 5, 4});
+    one.symbols = 1;
+    one.mixedPinyinEnglish = 0;
+    check(3, {0, 1, 5, 2, 3, 4});
+    one.mixedPinyinEnglish = 1;
+    learned[2].deferredFallback = true;
+    check(3, {0, 1, 5, 2, 3, 4});
+    learned[2].deferredFallback = false;
+    learned[3].deferredFallback = true;
+    check(4, {0, 1, 2, 5, 3, 4});
+    learned[3].deferredFallback = false;
+    learned[3].preferredSymbol = false;
+    check(4, {0, 1, 2, 5, 3, 4});
+    learned[2].mixedPinyinEnglish = false;
+    check(4, {0, 1, 2, 5, 3, 4});
+
     FirstPageCandidateQuotas multiple;
     multiple.symbols = 2;
     multiple.mixedPinyinEnglish = 2;

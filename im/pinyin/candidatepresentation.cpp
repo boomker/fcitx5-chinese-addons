@@ -210,7 +210,8 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         info.fixed = source < fixedLiteralCount_ || (lua && lua->isCodeTrigger()) ||
                      (pinyin && pinyin->isCustomPhrase());
         info.deferredFallback = word->isDeferredFallback();
-        info.mixedPinyinEnglish = dynamic_cast<const SpellCandidateWord *>(word) != nullptr;
+        const auto *spell = dynamic_cast<const SpellCandidateWord *>(word);
+        info.mixedPinyinEnglish = spell != nullptr;
         info.pureAbbreviation = shuangpinInput_ && word->isAbbreviation();
         info.correction = shuangpinInput_ && pinyin && pinyin->isShuangpinCorrection();
         info.twoKeyChineseWord = twoKeyInput_ && pinyin &&
@@ -225,6 +226,7 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             entries.push_back({{word, symbols.symbols[j].text}, &symbols, j});
             FirstPageCandidateInfo child;
             child.symbol = true;
+            child.preferredSymbol = j == 0 && spell && spell->preferSymbol();
             child.source = source;
             child.deferredFallback = symbols.deferredFromFirstPage;
             infos.push_back(child);

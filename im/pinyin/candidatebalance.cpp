@@ -154,8 +154,21 @@ abbreviationFirstPageOrder(std::span<const FirstPageCandidateInfo> candidates,
             continue;
         }
         if (candidate.deferredFallback ||
-            (candidate.source && (*candidate.source >= index ||
-                                  !selected[*candidate.source]))) continue;
+            (candidate.source &&
+             (*candidate.source >= index || !selected[*candidate.source])))
+            continue;
+        // Reserve just one slot for a visible exact spelling. Keep earlier
+        // symbols in place unless this one actually exhausts the quota.
+        if (candidate.preferredSymbol && symbols &&
+            !within(quotas.symbols, symbols) &&
+            front.size() + fixed.size() <= capacity) {
+            auto last =
+                std::find_if(front.rbegin(), front.rend(),
+                             [&](size_t i) { return candidates[i].symbol; });
+            selected[*last] = false;
+            front.erase(std::prev(last.base()));
+            --symbols;
+        }
         const bool allowed =
             (!candidate.symbol || within(quotas.symbols, symbols)) &&
             (!candidate.mixedPinyinEnglish ||

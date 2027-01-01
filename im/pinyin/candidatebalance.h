@@ -65,6 +65,7 @@ struct FirstPageCandidateInfo {
     bool deferredFallback = false;
     std::optional<size_t> source;
     bool symbol = false;
+    bool preferredSymbol = false;
     bool mixedPinyinEnglish = false;
     bool pureAbbreviation = false;
     bool correction = false;

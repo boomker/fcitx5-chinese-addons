@@ -2673,6 +2673,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                 const bool automaticCompletion =
                     !wildcard && matchedLength > prefixLength;
                 const bool deferred = matchedLength > maxFirstPageLength;
+                if (!wildcard && deferred) {
+                    return;
+                }
                 word.insert(0, englishPrefix);
                 if (seen.insert(word).second &&
                     (!automaticCompletion ||
@@ -2900,9 +2903,24 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             }
             return word.size() - std::ranges::count(word, '\'');
         };
+        // A dictionary-restored apostrophe consumes no key. Grouped matches
+        // already checked every key, while Spell also returns corrections.
+        const auto exactContraction = [&](std::string_view word) {
+            if (word.size() <= pyBeforeCursor.size() ||
+                word.find('\'') == std::string_view::npos) {
+                return false;
+            }
+            if (state->groupedInput_) {
+                return effectiveEnglishLength(word) == pyBeforeCursor.size();
+            }
+            return std::ranges::equal(
+                word | std::views::filter([](char c) { return c != '\''; }),
+                pyBeforeCursor);
+        };
         const auto isCommonEnglish = [&](std::string_view word,
                                          bool automaticCompletion = false) {
             return hasUpper || isCommonShortEnglishWord(word) ||
+                   exactContraction(word) ||
                    (!twoKey &&
                     englishPredictor().isCommon(word, automaticCompletion));
         };
@@ -2921,7 +2939,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                     letters, maxGroupedSpellCandidates,
                     [&](const EnglishPrediction &match) {
                         // The matching trie entry already carries its cost.
-                        return hasUpper || isCommonShortEnglishWord(match.word) ||
+                        return hasUpper ||
+                               isCommonShortEnglishWord(match.word) ||
+                               exactContraction(match.word) ||
                                (!twoKey && match.isCommon());
                     },
                     maxEnglishLengthOnFirstPage(letters.size()),
@@ -3028,6 +3048,20 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         /// }}}
 
         /// Create spell candidate {{{
+        // Keep the leading Chinese choice, but leave room beside it for an
+        // exact short spelling and its emoji even after repeated learning.
+        const auto exactShortEnglishWithSymbol = [&](std::string_view word) {
+            if (!context.useShuangpin() || !*config_.symbolsEnabled ||
+                *config_.firstPageSymbolQuota <= 0 ||
+                *config_.firstPageMixedEnglishQuota == 0 ||
+                word.size() != pyBeforeCursor.size() ||
+                (!state->groupedInput_ && word != pyBeforeCursor) ||
+                !isCommonShortEnglishWord(word)) {
+                return false;
+            }
+            const auto *symbols = symbols_.lookup(word);
+            return symbols && !symbols->empty();
+        };
         const auto firstSpellPosition = [&] {
             size_t position = 1;
             if (sensitive || !context.useShuangpin()) {
@@ -3052,18 +3086,25 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             }
             return position;
         };
-        size_t spellPosition =
-            groupedSpellCandidates.empty() ? 1 : firstSpellPosition();
+        std::optional<size_t> spellPosition;
         const auto addSpellCandidate = [&](const std::string &word,
-                                           size_t matchedLength = 0) {
-            if (!customCandidateMap.contains(word)) {
-                customCandidateMap.emplace(
-                    word, std::make_unique<SpellCandidateWord>(
-                              this, word, pyBeforeCursor.size(),
-                              CandidateOrder{spellPosition++,
-                                             customCandidateMap.size()},
-                              matchedLength));
+                                           size_t matchedLength) {
+            if (matchedLength >
+                    maxEnglishLengthOnFirstPage(pyBeforeCursor.size()) ||
+                customCandidateMap.contains(word)) {
+                return;
             }
+            const bool preferSymbol =
+                !spellPosition && exactShortEnglishWithSymbol(word);
+            if (!spellPosition) {
+                spellPosition = preferSymbol ? 1 : firstSpellPosition();
+            }
+            auto spell = std::make_unique<SpellCandidateWord>(
+                this, word, pyBeforeCursor.size(),
+                CandidateOrder{(*spellPosition)++, customCandidateMap.size()},
+                matchedLength);
+            spell->setPreferSymbol(preferSymbol);
+            customCandidateMap.emplace(word, std::move(spell));
         };
         for (const auto &match : groupedSpellCandidates) {
             addSpellCandidate(match.word, match.matchedLength);
@@ -3116,11 +3157,21 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             }
             rankEnglishHints(
                 spellHints, maxEnglishLengthOnFirstPage(pyBeforeCursor.size()));
-            if (!spellHints.empty()) {
-                spellPosition = parsedUpper ? 0 : firstSpellPosition();
-                for (const auto &item : spellHints) {
-                    addSpellCandidate(item.first, item.second);
+            if (spellHints.size() > 1 && !isCommonShortEnglishWord(pyBeforeCursor)) {
+                // Prefer an exact contraction over a raw rare spelling or a
+                // shorter correction, but keep common homographs like well.
+                const auto match = std::ranges::find_if(spellHints, [&](const auto &hint) {
+                    return exactContraction(hint.first);
+                });
+                if (match != spellHints.end()) {
+                    std::rotate(spellHints.begin(), match, std::next(match));
                 }
+            }
+            if (parsedUpper) {
+                spellPosition = 0;
+            }
+            for (const auto &item : spellHints) {
+                addSpellCandidate(item.first, item.second);
             }
         }
         /// }}}
@@ -3426,14 +3477,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         // Check the Chinese limit here as well, before producing any pages.
         auto remainingChineseCompletions = *config_.longWordCandidateLimit;
         std::erase_if(candidates, [&](const auto &candidate) {
-            if (dynamic_cast<const SpellCandidateWord *>(candidate.get())) {
-                const auto *spell =
-                    dynamic_cast<const SpellCandidateWord *>(candidate.get());
-                const auto matchedLength = spell ? spell->matchedLength()
-                                                 : candidate->selectLength();
-                const bool completion =
-                    matchedLength > candidate->selectLength();
-                return completion &&
+            if (const auto *spell =
+                    dynamic_cast<const SpellCandidateWord *>(candidate.get())) {
+                return spell->matchedLength() > candidate->selectLength() &&
                        !takeCompletionSlot(remainingEnglishCompletions);
             }
             if (!candidate->isPinyinCandidate() || candidate->isCustomPhrase()) {
@@ -3610,11 +3656,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             if (auto *spell = dynamic_cast<SpellCandidateWord *>(candidate.get())) {
                 const bool rare = kind == CandidateKind::RareEnglish;
                 spell->setRareEnglish(rare);
-                const auto matchedLength = spell->matchedLength();
-                const bool tooLong =
-                    matchedLength > maxEnglishLengthOnFirstPage(
-                                        pyBeforeCursor.size());
-                if (rare || tooLong) {
+                if (rare) {
                     spell->deferFromFirstPage();
                 }
             }
