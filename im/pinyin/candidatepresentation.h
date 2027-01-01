@@ -10,6 +10,7 @@
 #include <memory>
 #include <cstdint>
 #include <functional>
+#include <unordered_map>
 #include <unordered_set>
 #include <string>
 #include <utility>
@@ -28,13 +29,18 @@ class PinyinCandidatePresentation final : public CandidateList,
                                          public CursorModifiableCandidateList,
                                          public CursorMovableCandidateList {
 public:
+    // Only populated on exact shortcut matches. Keys are the displayed phrase
+    // and values are the original case-sensitive codes (including grouped taps).
+    using FollowKeys = std::unordered_map<std::string, std::string>;
     PinyinCandidatePresentation(std::shared_ptr<CommonCandidateList> original,
                                 const KeyList &selectionKeys,
                                 int configuredPageSize, int firstPageSize = 0,
                                 bool foldSymbols = true,
                                 FirstPageCandidateQuotas quotas = {},
                                 bool twoKeyInput = false,
-                                bool shuangpinInput = false);
+                                bool shuangpinInput = false,
+                                FollowKeys followKeys = {},
+                                size_t fixedLiteralCount = 0);
     ~PinyinCandidatePresentation() override;
 
     const std::shared_ptr<CommonCandidateList> &original() const {
@@ -43,6 +49,7 @@ public:
     bool dirty() const;
     bool foldSymbols() const { return foldSymbols_; }
     const std::vector<int> &viewportOrder() const { return viewportOrder_; }
+    const std::vector<int> &followingIndices() const { return followingIndices_; }
     bool modified() const { return dirty_; }
     uint64_t generation(bool &current) const;
     void refresh(bool resetPage = true);
@@ -133,6 +140,9 @@ private:
     const CandidateWord *firstSymbolSource_ = nullptr;
     std::vector<WordIdentity> firstPage_;
     std::vector<int> viewportOrder_;
+    FollowKeys followKeys_;
+    size_t fixedLiteralCount_;
+    std::vector<int> followingIndices_;
     std::vector<RawWordState> rawState_;
     std::unordered_set<const CandidateWord *> removedWords_;
     mutable uint64_t generation_ = 0;

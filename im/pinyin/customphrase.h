@@ -23,11 +23,14 @@ namespace fcitx {
 
 class CustomPhrase {
 public:
-    explicit CustomPhrase(int order, std::string value)
-        : order_(order), value_(std::move(value)) {}
+    explicit CustomPhrase(int order, std::string value,
+                          std::string_view followKey = {})
+        : order_(order), value_(std::move(value)), followKey_(followKey) {}
     FCITX_INLINE_DEFINE_DEFAULT_DTOR_COPY_AND_MOVE_WITH_SPEC(CustomPhrase,
                                                              noexcept)
 
+    bool autoFollow() const { return !followKey_.empty(); }
+    const std::string &followKey() const { return followKey_; }
     int order() const { return order_; }
     const std::string &value() const { return value_; }
     void setOrder(int order) { order_ = order; }
@@ -43,6 +46,8 @@ public:
 private:
     int order_ = -1;
     std::string value_;
+    // Grouped taps may match several codes. Keep the actual dictionary key.
+    std::string followKey_;
 };
 
 class CustomPhraseDict {
@@ -56,7 +61,8 @@ public:
 
     const std::vector<CustomPhrase> *lookup(std::string_view key) const;
 
-    void addPhrase(std::string_view key, std::string_view value, int order);
+    void addPhrase(std::string_view key, std::string_view value, int order,
+                   bool autoFollow = false);
     void pinPhrase(std::string_view key, std::string_view value);
     void removePhrase(std::string_view key, std::string_view value);
 

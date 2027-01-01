@@ -24,6 +24,8 @@ FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportState,
                              std::optional<std::span<const int>>(fcitx::InputContext *, uint64_t &, bool &));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportOrder,
                              std::vector<int>(fcitx::InputContext *, bool &));
+FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateFollowingIndices,
+                             std::span<const int>(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidateViewportGeneration,
                              uint64_t(fcitx::InputContext *));
 FCITX_ADDON_DECLARE_FUNCTION(PinyinEngine, candidatePinyinAnnotationOnTop,

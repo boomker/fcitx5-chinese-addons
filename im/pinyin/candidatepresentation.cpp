@@ -6,6 +6,7 @@
 #include "pinyincandidate.h"
 #include <algorithm>
 #include <fcitx-utils/utf8.h>
+#include <numeric>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -15,12 +16,14 @@ namespace fcitx {
 PinyinCandidatePresentation::PinyinCandidatePresentation(
     std::shared_ptr<CommonCandidateList> original, const KeyList &selectionKeys,
     int configuredPageSize, int firstPageSize, bool foldSymbols,
-    FirstPageCandidateQuotas quotas, bool twoKeyInput, bool shuangpinInput)
+    FirstPageCandidateQuotas quotas, bool twoKeyInput, bool shuangpinInput,
+    FollowKeys followKeys, size_t fixedLiteralCount)
     : original_(std::move(original)),
       configuredPageSize_(configuredPageSize),
       requestedPageSize_(firstPageSize), pageSize_(configuredPageSize),
       foldSymbols_(foldSymbols), quotas_(std::move(quotas)),
-      twoKeyInput_(twoKeyInput), shuangpinInput_(shuangpinInput) {
+      twoKeyInput_(twoKeyInput), shuangpinInput_(shuangpinInput),
+      followKeys_(std::move(followKeys)), fixedLiteralCount_(fixedLiteralCount) {
     for (const auto &key : selectionKeys) {
         labels_.emplace_back(key.toString());
     }
@@ -185,13 +188,21 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     entries.reserve(rawState_.size());
     infos.reserve(rawState_.size());
     std::unordered_set<const CandidateWord *> emitted;
+    std::vector<std::pair<const CandidateWord *, std::string_view>> following;
     for (const auto *word : ordinary) {
         const auto *pinyin = dynamic_cast<const PinyinAbstractCandidateWord *>(word);
         const auto *lua = dynamic_cast<const LuaCandidateWord *>(word);
+        if (!followKeys_.empty() && !lua && (!pinyin || pinyin->isCustomPhrase())) {
+            const auto it = followKeys_.find(word->text().toString());
+            if (it != followKeys_.end()) {
+                following.emplace_back(word, it->second);
+                continue;
+            }
+        }
         const auto source = entries.size();
         entries.push_back({identity(word)});
         FirstPageCandidateInfo info;
-        info.fixed = (lua && lua->isCodeTrigger()) ||
+        info.fixed = source < fixedLiteralCount_ || (lua && lua->isCodeTrigger()) ||
                      (pinyin && pinyin->isCustomPhrase());
         info.deferredFallback = word->isDeferredFallback();
         info.mixedPinyinEnglish = dynamic_cast<const SpellCandidateWord *>(word) != nullptr;
@@ -214,7 +225,55 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
             infos.push_back(child);
         }
     }
-    const auto plan = abbreviationFirstPageOrder(infos, infos.size(), quotas_);
+    auto plan = abbreviationFirstPageOrder(infos, infos.size(), quotas_);
+    std::vector<size_t> bulkOrder;
+    std::vector<bool> anchored;
+    if (!following.empty()) {
+        // Rank without followers first so they do not consume quotas.
+        const auto baseSize = entries.size();
+        for (const auto &[word, key] : following) {
+            entries.push_back({identity(word)});
+            infos.emplace_back();
+        }
+        anchored.resize(entries.size());
+        const auto insertFollowers = [&](std::vector<size_t> &order, bool bulk) {
+            std::unordered_map<std::string_view, size_t> anchors;
+            for (const auto &[word, key] : following) anchors.emplace(key, 0);
+            size_t fallback = 0;
+            while (fallback < order.size() && infos[order[fallback]].fixed) ++fallback;
+            for (size_t i = 0; i < order.size(); ++i) {
+                const auto &entry = entries[order[i]];
+                if (entry.group || entry.id.word->isPlaceHolder()) continue;
+                const auto text = entry.id.word->text().toString();
+                auto it = anchors.find(text);
+                if (it != anchors.end() && !it->second) it->second = i + 1;
+            }
+            std::unordered_map<size_t, std::vector<size_t>> slots;
+            for (size_t i = 0; i < following.size(); ++i) {
+                const auto after = anchors.at(following[i].second);
+                // Fall back only if the code is absent from the full list.
+                // A deferred code takes its followers to the later page.
+                if (!bulk && !after && anchored[baseSize + i]) continue;
+                slots[after ? after : fallback].push_back(baseSize + i);
+                if (bulk) anchored[baseSize + i] = after != 0;
+            }
+            std::vector<size_t> result;
+            result.reserve(order.size() + following.size());
+            for (size_t i = 0; i <= order.size(); ++i) {
+                if (auto it = slots.find(i); it != slots.end()) {
+                    result.insert(result.end(), it->second.begin(), it->second.end());
+                }
+                if (i < order.size()) result.push_back(order[i]);
+            }
+            order.swap(result);
+        };
+        bulkOrder.resize(baseSize);
+        std::iota(bulkOrder.begin(), bulkOrder.end(), 0);
+        insertFollowers(bulkOrder, true);
+        plan.indices.resize(plan.firstPageSize);
+        insertFollowers(plan.indices, false);
+        plan.firstPageSize = plan.indices.size();
+    }
     std::vector<size_t> front;
     if (!automaticSymbols_) {
         for (const auto &id : firstPage_) {
@@ -260,10 +319,13 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
     // Only visible heads fold. Every other symbol stays selectable by bulk
     // index immediately after its source, including a partially deferred run.
     std::vector<int> bulkIndices(entries.size());
-    for (size_t j = 0; j < entries.size(); ++j) {
+    followingIndices_.clear();
+    for (size_t pos = 0; pos < entries.size(); ++pos) {
+        const auto j = bulkOrder.empty() ? pos : bulkOrder[pos];
         const auto &entry = entries[j];
         bulkIndices[j] = static_cast<int>(words_.size());
         if (!entry.group) {
+            if (!anchored.empty() && anchored[j]) followingIndices_.push_back(bulkIndices[j]);
             words_.push_back(entry.id.word);
         } else if (foldSymbols_ && !visible[j]) {
             for (size_t k = 0; k < entry.group->symbols.size(); ++k)
@@ -288,6 +350,15 @@ void PinyinCandidatePresentation::refresh(bool resetPage) {
         used[index] = true;
     }
     firstPageLength_ = static_cast<int>(pageIndices_.size());
+    // Complete a run split at the page boundary before earlier deferred slots.
+    if (!pageIndices_.empty()) {
+        for (int index : followingIndices_) {
+            if (index == pageIndices_.back() + 1 && !used[index]) {
+                pageIndices_.push_back(index);
+                used[index] = true;
+            }
+        }
+    }
     for (size_t index = 0; index < words_.size(); ++index)
         if (!used[index]) pageIndices_.push_back(static_cast<int>(index));
     dirty_ = false;

@@ -68,7 +68,8 @@ struct localtime_impl {
 void normalizeData(std::vector<CustomPhrase> &data) {
     std::ranges::stable_sort(
         data, [](const CustomPhrase &lhs, const CustomPhrase &rhs) {
-            return lhs.order() < rhs.order();
+            if (lhs.autoFollow() != rhs.autoFollow()) return !lhs.autoFollow();
+            return !lhs.autoFollow() && lhs.order() < rhs.order();
         });
 }
 
@@ -83,7 +84,7 @@ std::optional<int> parseInt(std::string_view input) {
     return out;
 }
 
-using ParseResult = std::tuple<std::string_view, int, std::string_view>;
+using ParseResult = std::tuple<std::string_view, int, std::string_view, bool>;
 
 std::optional<ParseResult> parseCustomPhraseLine(std::string_view line) {
     size_t i = 0;
@@ -107,6 +108,9 @@ std::optional<ParseResult> parseCustomPhraseLine(std::string_view line) {
         sign = -1;
         i += 1;
     }
+    if (line.substr(i).starts_with("auto=")) {
+        return std::make_tuple(alpha, sign, line.substr(i + 5), true);
+    }
     const size_t orderStart = i;
     for (; i < line.size() && charutils::isdigit(line[i]); i += 1) {
     }
@@ -124,7 +128,7 @@ std::optional<ParseResult> parseCustomPhraseLine(std::string_view line) {
     }
     order *= sign;
 
-    return std::make_tuple(alpha, order, line.substr(i + 1));
+    return std::make_tuple(alpha, order, line.substr(i + 1), false);
 }
 
 bool isComment(std::string_view line) {
@@ -417,7 +421,7 @@ void CustomPhraseDict::load(std::istream &in, bool loadDisabled) {
         auto parseResult = parseCustomPhraseLine(line);
         if (parseResult) {
             cleanUpMultiline();
-            auto [key, order, data] = *parseResult;
+            auto [key, order, data, autoFollow] = *parseResult;
             std::string value{data};
             if (value.size() >= 2 && value.starts_with('"') &&
                 value.ends_with('"')) {
@@ -441,7 +445,8 @@ void CustomPhraseDict::load(std::istream &in, bool loadDisabled) {
                 index_.set(key, index);
                 data_.push_back({});
             }
-            data_[index].push_back(CustomPhrase(order, std::move(value)));
+            data_[index].emplace_back(order, std::move(value),
+                                      autoFollow ? key : std::string_view{});
             if (data.empty()) {
                 multiline = &data_[index].back();
             }
@@ -484,12 +489,13 @@ CustomPhraseDict::getOrCreateEntry(std::string_view key) {
 }
 
 void CustomPhraseDict::addPhrase(std::string_view key, std::string_view value,
-                                 int order) {
+                                 int order, bool autoFollow) {
     if (order == 0) {
         return;
     }
     if (auto *entry = getOrCreateEntry(key)) {
-        entry->push_back(CustomPhrase(order, std::string(value)));
+        entry->emplace_back(order, std::string(value),
+                            autoFollow ? key : std::string_view{});
     }
 }
 
@@ -525,7 +531,13 @@ void CustomPhraseDict::save(std::ostream &out) const {
         index_.suffix(buf, _len, pos);
         for (const auto &phrase : data_[value]) {
             auto escaped = fcitx::stringutils::escapeForValue(phrase.value());
-            out << buf << "," << phrase.order() << "=";
+            out << buf << ',';
+            if (phrase.autoFollow()) {
+                out << (phrase.order() < 0 ? "-auto" : "auto");
+            } else {
+                out << phrase.order();
+            }
+            out << '=';
             if (escaped.size() != phrase.value().size()) {
                 // Always quote escaped value.
                 if (escaped.front() != '"') {

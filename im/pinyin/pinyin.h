@@ -638,6 +638,8 @@ public:
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateViewportState);
     std::vector<int> candidateViewportOrder(InputContext *inputContext, bool &fold) const;
     FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateViewportOrder);
+    std::span<const int> candidateFollowingIndices(InputContext *inputContext) const;
+    FCITX_ADDON_EXPORT_FUNCTION(PinyinEngine, candidateFollowingIndices);
     uint64_t candidateViewportGeneration(InputContext *inputContext) const;
     bool setCandidateViewport(
         InputContext *inputContext, int firstPageSize,

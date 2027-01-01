@@ -50,6 +50,24 @@ void test_basic() {
     FCITX_ASSERT(result->size() == 1);
     FCITX_ASSERT((*result)[0].order() == 1);
     FCITX_ASSERT((*result)[0].value() == "ABC");
+
+    std::stringstream automatic(
+        "http,auto=第一\nhttp,2147483647=固定\nhttp,-auto=停用\n"
+        "http,auto=第二\nhttp,auto1=无效\nhttp,0=无效\n");
+    dict.load(automatic, true);
+    result = dict.lookup("http");
+    FCITX_ASSERT(result && result->size() == 4);
+    FCITX_ASSERT(!result->front().autoFollow() && result->front().order() == 2147483647);
+    FCITX_ASSERT((*result)[2].autoFollow() && (*result)[2].order() < 0);
+    std::stringstream saved;
+    dict.save(saved);
+    FCITX_ASSERT(saved.str() == "http,2147483647=固定\nhttp,auto=第一\n"
+                                "http,-auto=停用\nhttp,auto=第二\n");
+    dict.load(saved);
+    result = dict.lookup("http");
+    FCITX_ASSERT(result && result->size() == 3);
+    FCITX_ASSERT((*result)[1].followKey() == "http" && (*result)[1].value() == "第一");
+    FCITX_ASSERT((*result)[2].value() == "第二");
 }
 
 void test_evaluator() {

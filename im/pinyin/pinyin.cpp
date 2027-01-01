@@ -2600,6 +2600,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             candidates->setSelectionKey(selectionKeys_);
             const bool groupedEnglish = hasEnglishGroups(*state);
             std::unordered_set<std::string> seen;
+            PinyinCandidatePresentation::FollowKeys followKeys;
+            size_t fixedLiteralCount = 0;
             if (!wildcard) {
                 size_t customCandidateCount = 0;
                 const auto phrasePins = [&]() -> const std::vector<CustomPhrase> * {
@@ -2628,7 +2630,15 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                                 [this, inputContext](std::string_view key) {
                                     return evaluateCustomPhrase(inputContext, key);
                                 });
+                            if (result.autoFollow() && phrase == fullInput && !groupedEnglish) {
+                                continue; // Leave the literal candidate in its original slot.
+                            }
                             if (!phrase.empty() && seen.insert(phrase).second) {
+                                if (result.autoFollow()) {
+                                    followKeys.emplace(phrase, result.followKey());
+                                } else {
+                                    ++fixedLiteralCount;
+                                }
                                 candidates->append<LiteralCandidateWord>(
                                     this, inputContext, fullInput,
                                     std::move(phrase));
@@ -2705,13 +2715,15 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                 candidates->setGlobalCursorIndex(0);
             }
             auto &inputPanel = inputContext->inputPanel();
-            if (hasDeferredCompletions) {
+            if (hasDeferredCompletions || !followKeys.empty()) {
                 std::shared_ptr<CommonCandidateList> original(
                     std::move(candidates));
                 inputPanel.setCandidateList(
                     std::make_unique<PinyinCandidatePresentation>(
                         std::move(original), selectionKeys_, *config_.pageSize,
-                        state->candidateViewportPageSize_, false));
+                        state->candidateViewportPageSize_, false,
+                        FirstPageCandidateQuotas{}, false, false,
+                        std::move(followKeys), fixedLiteralCount));
             } else {
                 inputPanel.setCandidateList(std::move(candidates));
             }
@@ -2920,6 +2932,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         std::unordered_map<std::string,
                            std::unique_ptr<PinyinAbstractCandidateWord>>
             customCandidateMap;
+        PinyinCandidatePresentation::FollowKeys followKeys;
+        std::vector<std::pair<std::string, const CustomPhrase *>> following;
         /// Create custom phrase candidate {{{
         const auto &store = state->groupedInput_ ? groupedPins_ : candidatePins_;
         const auto *pins = store ? store->lookup(candidatePinKey(*state, pyBeforeCursor))
@@ -2947,13 +2961,17 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                     [this, inputContext](std::string_view key) {
                         return evaluateCustomPhrase(inputContext, key);
                     });
-                addPhrase(phrase, result.order(), "@" + result.value());
+                if (result.autoFollow() && !phrase.empty()) {
+                    following.emplace_back(phrase, &result);
+                } else {
+                    addPhrase(phrase, result.order(), "@" + result.value());
+                }
             }
             return true;
         });
         if (pinyinCandidates.empty() && !correction &&
             groupedSpellCandidates.empty() && !exactEnglish &&
-            codeCandidates.empty() && customCandidateMap.empty()) {
+            codeCandidates.empty() && customCandidateMap.empty() && following.empty()) {
             break;
         }
         // Keep the raw source above when a later import matches a literal.
@@ -3094,6 +3112,21 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             }
         }
         /// }}}
+
+        // Resolve automatic phrases only after the actual spelling candidates
+        // exist. They never reserve a numeric slot or consume a completion.
+        for (const auto &[text, result] : following) {
+            auto existing = customCandidateMap.find(text);
+            if (existing != customCandidateMap.end()) {
+                if (text == result->followKey() ||
+                    !dynamic_cast<SpellCandidateWord *>(existing->second.get())) {
+                    continue;
+                }
+                customCandidateMap.erase(existing);
+            }
+            addPhrase(text, std::numeric_limits<int>::max(), "@" + result->value());
+            followKeys.emplace(text, result->followKey());
+        }
 
         /// Create stroke candidate {{{
         const auto &strokeCode =
@@ -3447,6 +3480,9 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                 } else {
                     pinnedLiterals.insert((*found)->text().toString());
                 }
+                if (!followKeys.empty()) {
+                    followKeys.erase((*found)->text().toString());
+                }
                 (*found)->setSortOrder(
                     {static_cast<size_t>(next - candidates.begin()), 0});
                 std::rotate(next, found, std::next(found));
@@ -3739,13 +3775,14 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             quota(*config_.firstPageCorrectionQuota),
             quota(*config_.firstPageTwoKeyWordQuota)};
         if ((*config_.symbolsEnabled && *config_.foldSymbolCandidates) ||
-            needsFirstPagePolicy || correction || quotas.configured()) {
+            needsFirstPagePolicy || correction || quotas.configured() || !followKeys.empty()) {
             std::shared_ptr<CommonCandidateList> original(std::move(candidateList));
             inputPanel.setCandidateList(std::make_unique<PinyinCandidatePresentation>(
                 std::move(original), selectionKeys_, *config_.pageSize,
                 state->candidateViewportPageSize_,
                 *config_.symbolsEnabled && *config_.foldSymbolCandidates,
-                std::move(quotas), twoKey, context.useShuangpin()));
+                std::move(quotas), twoKey, context.useShuangpin(),
+                std::move(followKeys)));
         } else {
             inputPanel.setCandidateList(std::move(candidateList));
         }
@@ -5016,6 +5053,14 @@ std::vector<int> PinyinEngine::candidateViewportOrder(
     const auto order = candidateViewportState(inputContext, generation, fold);
     if (!order) return {};
     return {order->begin(), order->end()};
+}
+
+std::span<const int> PinyinEngine::candidateFollowingIndices(InputContext *ic) const {
+    if (const auto *presentation = dynamic_cast<const PinyinCandidatePresentation *>(
+            ic->inputPanel().candidateList().get())) {
+        return presentation->followingIndices();
+    }
+    return {};
 }
 
 uint64_t PinyinEngine::candidateViewportGeneration(InputContext *inputContext) const {
