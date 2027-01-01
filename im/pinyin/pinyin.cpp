@@ -2948,6 +2948,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
         const auto &store = state->groupedInput_ ? groupedPins_ : candidatePins_;
         const auto *pins = store ? store->lookup(candidatePinKey(*state, pyBeforeCursor))
                                  : nullptr;
+        // Replacing spelling candidates can shrink the map between phrases.
+        size_t phraseSequence = 0;
         const auto addPhrase = [&](const std::string &text, int order,
                                    std::string record) {
             if (text.empty() || customCandidateMap.contains(text)) {
@@ -2956,7 +2958,7 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             customCandidateMap.emplace(
                 text, std::make_unique<CustomPhraseCandidateWord>(
                           this, pyBeforeCursor.size(),
-                          CandidateOrder{order - 1, customCandidateMap.size()},
+                          CandidateOrder{order - 1, phraseSequence++},
                           text, std::move(record)));
         };
         foreachCustomPhrase(customPhrase_, *state, [&](const auto &phrases) {
