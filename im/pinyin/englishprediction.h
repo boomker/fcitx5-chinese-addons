@@ -63,12 +63,15 @@ public:
     // end of the word. A trailing "*" ranks completions first.
     // Rank learned frequencies ahead of dictionary weights within each group.
     // An exact-only query never visits longer dictionary entries.
+    // With learnedLookup, query only accepted dictionary spellings and return
+    // positive-frequency matches. This avoids enumerating a history prefix.
     std::vector<EnglishPrediction>
     match(const std::vector<std::string> &letters, size_t limit,
           const std::function<bool(const EnglishPrediction &)> &accept = {},
           std::optional<size_t> preferredMaxLength = std::nullopt,
           const LearnedFrequencies &learnedFrequencies = {},
-          bool exactOnly = false) const;
+          bool exactOnly = false,
+          const std::function<int32_t(std::string_view)> &learnedLookup = {}) const;
 
 private:
     struct Dictionary;

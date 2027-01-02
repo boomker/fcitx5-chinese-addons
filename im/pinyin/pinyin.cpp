@@ -2949,6 +2949,28 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
                     letters.size() == 2);
             }
         }
+        std::vector<EnglishPrediction> learnedSpellCandidates;
+        if (!state->groupedInput_ && *config_.spellEnabled && !sensitive &&
+            exactComposition && pyBeforeCursor.size() >= 3 &&
+            remainingEnglishCompletions > 0 &&
+            std::ranges::all_of(pyBeforeCursor, charutils::islower)) {
+            std::vector<std::string> letters;
+            letters.reserve(pyBeforeCursor.size());
+            for (char c : pyBeforeCursor) {
+                letters.emplace_back(1, c);
+            }
+            // Dictionary-driven point lookups avoid materializing a wide
+            // history prefix (including contraction aliases). Separate exact
+            // words from completions so only longer words consume the quota.
+            learnedSpellCandidates = englishPredictor().match(
+                letters, remainingEnglishCompletions,
+                [&](const EnglishPrediction &match) {
+                    return match.isCommon() &&
+                           match.matchedLength <=
+                               maxEnglishLengthOnFirstPage(letters.size());
+                },
+                letters.size(), {}, false, englishFrequency);
+        }
         auto candidateList = std::make_unique<CommonCandidateList>();
         candidateList->setPageSize(*config_.pageSize);
         candidateList->setCursorPositionAfterPaging(
@@ -3002,7 +3024,8 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             return true;
         });
         if (pinyinCandidates.empty() && !correction &&
-            groupedSpellCandidates.empty() && !exactEnglish &&
+            groupedSpellCandidates.empty() && learnedSpellCandidates.empty() &&
+            !exactEnglish &&
             codeCandidates.empty() && customCandidateMap.empty() && following.empty()) {
             break;
         }
@@ -3117,6 +3140,10 @@ void PinyinEngine::updateUI(InputContext *inputContext, bool selectedSymbol) {
             std::vector<std::pair<std::string, size_t>> spellHints;
             if (exactEnglish) {
                 spellHints.emplace_back(pyBeforeCursor, pyBeforeCursor.size());
+            }
+            for (auto &match : learnedSpellCandidates) {
+                spellHints.emplace_back(std::move(match.word),
+                                        match.matchedLength);
             }
             if (engNess && spell() && parsedPyCursor >= selectedSentence.size() &&
                 selectedLength <= context.cursor()) {

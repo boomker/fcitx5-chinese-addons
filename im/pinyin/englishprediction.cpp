@@ -252,7 +252,8 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
     const std::vector<std::string> &letters, size_t limit,
     const std::function<bool(const EnglishPrediction &)> &accept,
     std::optional<size_t> preferredMaxLength,
-    const LearnedFrequencies &learnedFrequencies, bool exactOnly) const {
+    const LearnedFrequencies &learnedFrequencies, bool exactOnly,
+    const std::function<int32_t(std::string_view)> &learnedLookup) const {
     if (!dictionary_ || !limit || letters.empty()) {
         return {};
     }
@@ -346,7 +347,12 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
                 seen.push_back(prediction.word);
             }
             int32_t learned = 0;
-            if (!learnedFrequencies.empty()) {
+            if (learnedLookup) {
+                learned = learnedLookup(prediction.word);
+                if (learned <= 0) {
+                    continue;
+                }
+            } else if (!learnedFrequencies.empty()) {
                 const auto it = learnedFrequencies.find(prediction.word);
                 if (it != learnedFrequencies.end() && it->second > 0) {
                     learned = it->second;
@@ -394,6 +400,12 @@ std::vector<EnglishPrediction> EnglishPredictor::match(
     // on length alone. A strictly worse minimum cost can then rule out a
     // whole branch, provided neither history nor prefix preference can win.
     const auto canSkip = [&](const RadixTrieView::Node &node, size_t length) {
+        // Dictionary cost cannot bound an unqueried word's history frequency.
+        // Walk matching dictionary entries, keeping only the bounded heaps;
+        // neither enumerate history nor prune a potentially learned winner.
+        if (learnedLookup) {
+            return false;
+        }
         if (length <= minLength) {
             return false;
         }
